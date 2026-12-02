@@ -125,6 +125,92 @@ export const OFFICIAL_ROUND2_LANGUAGE_STARTERS: Partial<Record<BugHuntLanguageCo
   python: OFFICIAL_ROUND2_PYTHON_STARTER,
 };
 
+export const OFFICIAL_ROUND2_REFERENCE_SOLUTIONS: Partial<Record<BugHuntLanguageCode, string>> = {
+  c: `#include <stdio.h>
+
+int main() {
+    int mark1, mark2, mark3;
+    if (scanf("%d %d %d", &mark1, &mark2, &mark3) != 3) {
+        return 0;
+    }
+
+    int total = mark1 + mark2 + mark3;
+    double average = total / 3.0;
+    int highest = (mark1 > mark2) ? (mark1 > mark3 ? mark1 : mark3) : (mark2 > mark3 ? mark2 : mark3);
+    int passed = (mark1 >= 35 && mark2 >= 35 && mark3 >= 35);
+
+    printf("Total: %d\\n", total);
+    printf("Average: %.2f\\n", average);
+    printf("Highest: %d\\n", highest);
+    printf("Result: %s\\n", passed ? "PASS" : "FAIL");
+
+    return 0;
+}`,
+  cpp: `#include <iostream>
+#include <iomanip>
+#include <algorithm>
+using namespace std;
+
+int main() {
+    int mark1, mark2, mark3;
+    if (!(cin >> mark1 >> mark2 >> mark3)) return 0;
+
+    int total = mark1 + mark2 + mark3;
+    double average = total / 3.0;
+    int highest = max({mark1, mark2, mark3});
+    bool passed = (mark1 >= 35 && mark2 >= 35 && mark3 >= 35);
+
+    cout << "Total: " << total << "\\n";
+    cout << "Average: " << fixed << setprecision(2) << average << "\\n";
+    cout << "Highest: " << highest << "\\n";
+    cout << "Result: " << (passed ? "PASS" : "FAIL") << "\\n";
+
+    return 0;
+}`,
+  java: `import java.util.Scanner;
+
+public class Main {
+    public static void main(String[] args) {
+        Scanner sc = new Scanner(System.in);
+        if (!sc.hasNextInt()) return;
+        int mark1 = sc.nextInt();
+        int mark2 = sc.nextInt();
+        int mark3 = sc.nextInt();
+
+        int total = mark1 + mark2 + mark3;
+        double average = total / 3.0;
+        int highest = Math.max(mark1, Math.max(mark2, mark3));
+        boolean passed = (mark1 >= 35 && mark2 >= 35 && mark3 >= 35);
+
+        System.out.println("Total: " + total);
+        System.out.printf("Average: %.2f%n", average);
+        System.out.println("Highest: " + highest);
+        System.out.println("Result: " + (passed ? "PASS" : "FAIL"));
+    }
+}`,
+  python: `def analyze_result():
+    marks = input().split()
+    mark1 = int(marks[0])
+    mark2 = int(marks[1])
+    mark3 = int(marks[2])
+
+    total = mark1 + mark2 + mark3
+    average = total / 3.0
+    highest = max(mark1, mark2, mark3)
+    passed = mark1 >= 35 and mark2 >= 35 and mark3 >= 35
+
+    result = "PASS" if passed else "FAIL"
+
+    print(f"Total: {total}")
+    print(f"Average: {average:.2f}")
+    print(f"Highest: {highest}")
+    print(f"Result: {result}")
+
+
+if __name__ == "__main__":
+    analyze_result()`,
+};
+
 // ----------------------------------------------------------------------------
 // EXACT BUG COORDINATE RESOLVER (NO GUESSING)
 // ----------------------------------------------------------------------------

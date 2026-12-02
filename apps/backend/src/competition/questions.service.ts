@@ -21,6 +21,7 @@ import {
   OFFICIAL_ROUND2_DESCRIPTION,
   OFFICIAL_ROUND2_LANGUAGE_STARTERS,
   OFFICIAL_ROUND2_LANGUAGE_BUGS,
+  OFFICIAL_ROUND2_REFERENCE_SOLUTIONS,
   OFFICIAL_ROUND2_SAMPLE_TESTS,
   OFFICIAL_ROUND2_HIDDEN_TESTS,
 } from './data/round2-multilang.config';
@@ -916,6 +917,7 @@ export class QuestionsService implements OnModuleInit {
             supportedLanguages: ROUND2_SUPPORTED_LANGUAGES,
             languageStarterCodes: OFFICIAL_ROUND2_LANGUAGE_STARTERS,
             languagePlantedBugs: OFFICIAL_ROUND2_LANGUAGE_BUGS,
+            referenceSolutions: OFFICIAL_ROUND2_REFERENCE_SOLUTIONS,
           } as any,
           plantedBugs: OFFICIAL_ROUND2_LANGUAGE_BUGS.c as any,
           sampleTestCases: OFFICIAL_ROUND2_SAMPLE_TESTS as any,
@@ -924,11 +926,41 @@ export class QuestionsService implements OnModuleInit {
         },
       });
       this.logger.log('Round 2 Student Result Analyzer mission created and activated.');
-    } else if (!existingOfficial.isActive) {
-      await this.prisma.question.update({
-        where: { id: existingOfficial.id },
-        data: { isActive: true, orderNumber: 1 },
-      });
+    } else {
+      const existingRubric = (existingOfficial.rubric as Record<string, any>) || {};
+      const existingSamples = Array.isArray(existingOfficial.sampleTestCases) ? existingOfficial.sampleTestCases : [];
+      const needsUpdate =
+        !existingOfficial.isActive ||
+        existingSamples.length !== OFFICIAL_ROUND2_SAMPLE_TESTS.length ||
+        !existingRubric.referenceSolutions;
+
+      if (needsUpdate) {
+        await this.prisma.question.update({
+          where: { id: existingOfficial.id },
+          data: {
+            isActive: true,
+            orderNumber: 1,
+            description: OFFICIAL_ROUND2_DESCRIPTION,
+            starterCode: OFFICIAL_ROUND2_LANGUAGE_STARTERS.c,
+            rubric: {
+              ...existingRubric,
+              bugIdentification: 20,
+              testCorrectness: 50,
+              edgeCases: 20,
+              codeQuality: 10,
+              difficulty: 'EASY',
+              supportedLanguages: ROUND2_SUPPORTED_LANGUAGES,
+              languageStarterCodes: OFFICIAL_ROUND2_LANGUAGE_STARTERS,
+              languagePlantedBugs: OFFICIAL_ROUND2_LANGUAGE_BUGS,
+              referenceSolutions: OFFICIAL_ROUND2_REFERENCE_SOLUTIONS,
+            } as any,
+            plantedBugs: OFFICIAL_ROUND2_LANGUAGE_BUGS.c as any,
+            sampleTestCases: OFFICIAL_ROUND2_SAMPLE_TESTS as any,
+            hiddenTestCases: OFFICIAL_ROUND2_HIDDEN_TESTS as any,
+          },
+        });
+        this.logger.log(`Round 2 Student Result Analyzer (${existingOfficial.id}) updated in place.`);
+      }
     }
   }
 
