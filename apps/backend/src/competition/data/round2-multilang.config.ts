@@ -346,18 +346,20 @@ export const OFFICIAL_ROUND2_LANGUAGE_BUGS: Partial<Record<BugHuntLanguageCode, 
 
 export const OFFICIAL_ROUND2_SAMPLE_TESTS = [
   {
-    stdin: '80 70 90',
-    expectedOutput: 'Total: 240\nAverage: 80.00\nHighest: 90\nResult: PASS',
-    explanation: 'All three marks are >= 35. Total = 240, Average = 80.00, Highest = 90, Result = PASS.',
-  },
-  {
     stdin: '90 30 90',
     expectedOutput: 'Total: 210\nAverage: 70.00\nHighest: 90\nResult: FAIL',
-    explanation: 'Second mark (30) is below 35, so overall result must be FAIL.',
+    explanation: 'Test Case 01 — Student Result Calculation: Second mark (30) is below 35, so Total = 210, Average = 70.00, Highest = 90, Result = FAIL.',
   },
 ];
 
 export const OFFICIAL_ROUND2_HIDDEN_TESTS = [
+  {
+    stdin: '80 70 90',
+    expectedOutput: 'Total: 240\nAverage: 80.00\nHighest: 90\nResult: PASS',
+    marks: 10,
+    isEdgeCase: false,
+    explanation: 'All three marks are >= 35. Total = 240, Average = 80.00, Highest = 90, Result = PASS.',
+  },
   {
     stdin: '35 35 35',
     expectedOutput: 'Total: 105\nAverage: 35.00\nHighest: 35\nResult: PASS',

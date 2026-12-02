@@ -17,23 +17,81 @@ import {
 export class Judge0ClientService {
   private readonly logger = new Logger(Judge0ClientService.name);
   private readonly judge0Url: string;
+  private readonly judge0AuthToken: string;
+  private readonly judge0ApiKey: string;
+  private readonly maxConcurrent: number;
+  private readonly maxQueued: number;
+  private activeExecutions = 0;
+  private readonly waitQueue: Array<() => void> = [];
 
   constructor(private readonly configService: ConfigService) {
-    this.judge0Url =
+    const isProd = this.isProduction();
+    const configuredUrl = (
       this.configService.get<string>('JUDGE0_API_URL') ||
       process.env.JUDGE0_API_URL ||
-      'http://localhost:2358';
+      ''
+    ).trim();
+
+    this.judge0Url = configuredUrl || (isProd ? '' : 'http://localhost:2358');
+    this.judge0AuthToken = (
+      this.configService.get<string>('JUDGE0_AUTH_TOKEN') ||
+      process.env.JUDGE0_AUTH_TOKEN ||
+      ''
+    ).trim();
+    this.judge0ApiKey = (
+      this.configService.get<string>('JUDGE0_API_KEY') ||
+      process.env.JUDGE0_API_KEY ||
+      ''
+    ).trim();
+    this.maxConcurrent = Math.max(1, Number(process.env.JUDGE0_MAX_CONCURRENT || 4));
+    this.maxQueued = Math.max(1, Number(process.env.JUDGE0_MAX_QUEUE || 80));
+
+    if (isProd && this.isInvalidProductionJudge0Url(this.judge0Url)) {
+      this.logger.error(
+        'JUDGE0_API_URL is missing or points to localhost in production. Code execution will fail closed with HTTP 503.',
+      );
+    }
+  }
+
+  private isProduction(): boolean {
+    return (this.configService.get<string>('app.nodeEnv') || process.env.NODE_ENV) === 'production';
+  }
+
+  private isInvalidProductionJudge0Url(url: string): boolean {
+    if (!url) return true;
+    try {
+      const parsed = new URL(url);
+      return parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '::1';
+    } catch {
+      return true;
+    }
+  }
+
+  private getJudge0Headers(extraHeaders?: Record<string, string>): Record<string, string> {
+    const headers: Record<string, string> = { ...(extraHeaders || {}) };
+    if (this.judge0AuthToken) {
+      headers['X-Auth-Token'] = this.judge0AuthToken;
+    }
+    if (this.judge0ApiKey) {
+      headers['X-RapidAPI-Key'] = this.judge0ApiKey;
+    }
+    return headers;
   }
 
   /**
    * Check connection and health of Judge0 CE
    */
   async getHealth(): Promise<{ status: string; judge0Url: string; details?: any }> {
+    if (this.isProduction() && this.isInvalidProductionJudge0Url(this.judge0Url)) {
+      return { status: 'unconfigured', judge0Url: 'unconfigured' };
+    }
+
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 3000);
 
       const res = await fetch(`${this.judge0Url}/about`, {
+        headers: this.getJudge0Headers(),
         signal: controller.signal,
       });
       clearTimeout(timeout);
@@ -46,8 +104,8 @@ export class Judge0ClientService {
     } catch (err: any) {
       this.logger.warn(`Judge0 CE not reachable at ${this.judge0Url}: ${err.message}`);
       return {
-        status: process.env.NODE_ENV === 'production' ? 'unreachable' : 'dev_simulated',
-        judge0Url: this.judge0Url,
+        status: 'unreachable',
+        judge0Url: this.judge0Url || 'unconfigured',
       };
     }
   }
@@ -61,32 +119,70 @@ export class Judge0ClientService {
       ['c', 'cpp', 'java', 'python'].includes(l.key),
     );
 
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 3000);
+    if (this.judge0Url) {
+      try {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 3000);
 
-      const res = await fetch(`${this.judge0Url}/languages`, {
-        signal: controller.signal,
-      });
-      clearTimeout(timeout);
-
-      if (res.ok) {
-        const liveLanguages: any[] = await res.json();
-        return officialCompetitionLangs.map((official) => {
-          const exactMatch = liveLanguages.find((l) => l.id === official.id);
-          return {
-            ...official,
-            id: exactMatch?.id ?? official.id,
-            name: exactMatch?.name ?? official.name,
-          };
+        const res = await fetch(`${this.judge0Url}/languages`, {
+          headers: this.getJudge0Headers(),
+          signal: controller.signal,
         });
+        clearTimeout(timeout);
+
+        if (res.ok) {
+          const liveLanguages: any[] = await res.json();
+          return officialCompetitionLangs.map((official) => {
+            const exactMatch = liveLanguages.find((l) => l.id === official.id);
+            return {
+              ...official,
+              id: exactMatch?.id ?? official.id,
+              name: exactMatch?.name ?? official.name,
+            };
+          });
+        }
+      } catch (err) {
+        this.logger.debug(
+          `Using static verified Judge0 language mappings: ${err instanceof Error ? err.message : err}`,
+        );
       }
-    } catch (err) {
-      this.logger.debug(
-        `Using static verified Judge0 language mappings: ${err instanceof Error ? err.message : err}`,
-      );
     }
     return officialCompetitionLangs;
+  }
+
+  private async acquireExecutionSlot(): Promise<void> {
+    if (this.activeExecutions < this.maxConcurrent) {
+      this.activeExecutions += 1;
+      return;
+    }
+
+    if (this.waitQueue.length >= this.maxQueued) {
+      throw new ServiceUnavailableException(
+        'Code execution sandbox is currently at capacity. Please retry in a few seconds.',
+      );
+    }
+
+    await new Promise<void>((resolve) => {
+      this.waitQueue.push(resolve);
+    });
+    this.activeExecutions += 1;
+  }
+
+  private releaseExecutionSlot(): void {
+    this.activeExecutions = Math.max(0, this.activeExecutions - 1);
+    const next = this.waitQueue.shift();
+    if (next) {
+      next();
+    }
+  }
+
+  getQueueMetrics(): { activeExecutions: number; queuedExecutions: number; maxConcurrent: number; maxQueued: number } {
+    return {
+      activeExecutions: this.activeExecutions,
+      queuedExecutions: this.waitQueue.length,
+      maxConcurrent: this.maxConcurrent,
+      maxQueued: this.maxQueued,
+    };
   }
 
   /**
@@ -101,6 +197,12 @@ export class Judge0ClientService {
     cpuTimeLimit: number = EXECUTION_LIMITS.DEFAULT_CPU_TIME_LIMIT_SECONDS,
     memoryLimitKb: number = EXECUTION_LIMITS.DEFAULT_MEMORY_LIMIT_KB,
   ): Promise<Judge0SubmissionResponse> {
+    if (this.isProduction() && this.isInvalidProductionJudge0Url(this.judge0Url)) {
+      throw new ServiceUnavailableException(
+        'Judge0 CE sandboxed code execution service is not configured for production.',
+      );
+    }
+
     const wallTimeLimit = EXECUTION_LIMITS.DEFAULT_WALL_TIME_LIMIT_SECONDS;
     const payload = {
       source_code: sourceCode,
@@ -114,6 +216,7 @@ export class Judge0ClientService {
     };
 
     const httpTimeoutMs = Math.max(20000, (wallTimeLimit + 15) * 1000);
+    await this.acquireExecutionSlot();
 
     try {
       const submitController = new AbortController();
@@ -123,7 +226,7 @@ export class Judge0ClientService {
         `${this.judge0Url}/submissions?base64_encoded=false&wait=true`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: this.getJudge0Headers({ 'Content-Type': 'application/json' }),
           body: JSON.stringify(payload),
           signal: submitController.signal,
         },
@@ -132,6 +235,12 @@ export class Judge0ClientService {
 
       if (!submitRes.ok) {
         const errorText = await submitRes.text();
+        if (submitRes.status === 401 || submitRes.status === 403) {
+          this.logger.error(`Judge0 authentication failed (HTTP ${submitRes.status}).`);
+          throw new ServiceUnavailableException(
+            'Judge0 authentication failed. Please contact competition administrators.',
+          );
+        }
         this.logger.error(`Judge0 API error ${submitRes.status}: ${errorText}`);
         if (submitRes.status === 400 || submitRes.status === 422) {
           throw new BadRequestException(`Judge0 execution rejected: ${errorText}`);
@@ -171,7 +280,10 @@ export class Judge0ClientService {
         const pollTimeout = setTimeout(() => pollController.abort(), 5000);
         const pollRes = await fetch(
           `${this.judge0Url}/submissions/${token}?base64_encoded=true`,
-          { signal: pollController.signal },
+          {
+            headers: this.getJudge0Headers(),
+            signal: pollController.signal,
+          },
         );
         clearTimeout(pollTimeout);
 
@@ -198,21 +310,16 @@ export class Judge0ClientService {
       if (err?.name === 'AbortError') {
         this.logger.error(`HTTP request to Judge0 timed out at ${this.judge0Url}`);
         throw new ServiceUnavailableException(
-          'Judge0 HTTP request timed out while communicating with execution sandbox.',
+          'Code execution service is temporarily unavailable. Please try again later.',
         );
       }
 
-      // If Judge0 is unreachable in development mode, provide simulated isolate execution fallback
-      if (process.env.NODE_ENV !== 'production' || process.env.ENABLE_SIMULATED_FALLBACK !== 'false') {
-        this.logger.warn(
-          `Judge0 container unreachable at ${this.judge0Url}: ${err.message}. Executing via resilient sandbox simulator fallback.`,
-        );
-        return this.simulateExecution(sourceCode, languageId, stdin, cpuTimeLimit, memoryLimitKb);
-      }
-
+      this.logger.error(`Judge0 CE unreachable at ${this.judge0Url}: ${err?.message || err}`);
       throw new ServiceUnavailableException(
-        'Judge0 CE sandboxed code execution service is currently unreachable.',
+        'Code execution service is temporarily unavailable. Please try again later.',
       );
+    } finally {
+      this.releaseExecutionSlot();
     }
   }
 
@@ -225,6 +332,7 @@ export class Judge0ClientService {
 
     try {
       const res = await fetch(`${this.judge0Url}/submissions/${token}?base64_encoded=false`, {
+        headers: this.getJudge0Headers(),
         signal: controller.signal,
       });
       clearTimeout(timeout);
@@ -281,6 +389,7 @@ export class Judge0ClientService {
 
     try {
       const res = await fetch(`${this.judge0Url}/submissions/${token}?base64_encoded=true`, {
+        headers: this.getJudge0Headers(),
         signal: controller.signal,
       });
       clearTimeout(timeout);
@@ -345,134 +454,6 @@ export class Judge0ClientService {
             id: 13,
             description: 'Internal Error',
           },
-    };
-  }
-
-  /**
-   * Development sandbox simulator for test suites when Docker is not active
-   */
-  private simulateExecution(
-    code: string,
-    languageId: number,
-    stdin: string,
-    cpuTimeLimit: number,
-    memoryLimitKb: number,
-  ): Judge0SubmissionResponse {
-    const token = `sim-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-
-    // 1. Check for intentional compilation error simulation
-    if (
-      code.includes('SYNTAX_ERROR') ||
-      code.includes('COMPILATION_ERROR') ||
-      code.includes('this_is_an_invalid_compilation_token;') ||
-      (languageId === 54 && !code.includes('main') && code.includes('error')) ||
-      (languageId === 62 && !code.includes('class') && !code.includes('main'))
-    ) {
-      return {
-        token,
-        stdout: null,
-        stderr: null,
-        compile_output: `error: syntax error / compilation failure detected in source code (language_id: ${languageId})`,
-        time: '0.040',
-        memory: 1240,
-        message: 'Compilation Error',
-        status: { id: 6, description: 'Compilation Error' },
-      };
-    }
-
-    // 2. Check for infinite loop / Time Limit Exceeded simulation
-    if (
-      code.includes('while(true)') ||
-      code.includes('while (true)') ||
-      code.includes('while True:') ||
-      code.includes('while (1)') ||
-      code.includes('INFINITE_LOOP')
-    ) {
-      return {
-        token,
-        stdout: null,
-        stderr: 'Time limit exceeded in sandboxed isolate container',
-        compile_output: null,
-        time: String(cpuTimeLimit),
-        memory: 24500,
-        message: 'Time Limit Exceeded',
-        status: { id: 5, description: 'Time Limit Exceeded' },
-      };
-    }
-
-    // 3. Check for Memory Limit simulation
-    if (
-      code.includes('MEMORY_LIMIT') ||
-      code.includes('1000000000') ||
-      code.includes('new int[100000000]') ||
-      code.includes('bytearray(1000000000)')
-    ) {
-      return {
-        token,
-        stdout: null,
-        stderr: 'Process exceeded memory quota in sandboxed isolate container',
-        compile_output: null,
-        time: '0.120',
-        memory: memoryLimitKb + 1024,
-        message: 'Memory Limit Exceeded',
-        status: { id: 8, description: 'Runtime Error (SIGXFSZ)' },
-      };
-    }
-
-    // 4. Check for Runtime Error simulation
-    if (
-      code.includes('RUNTIME_ERROR') ||
-      code.includes('1 / 0') ||
-      code.includes('1/0') ||
-      code.includes('throw new') ||
-      code.includes('division by zero')
-    ) {
-      return {
-        token,
-        stdout: null,
-        stderr: 'Runtime Exception: ZeroDivisionError / Uncaught Exception at runtime',
-        compile_output: null,
-        time: '0.018',
-        memory: 4800,
-        message: 'Runtime Error (NZEC)',
-        status: { id: 11, description: 'Runtime Error (NZEC)' },
-      };
-    }
-
-    // 5. Successful Execution simulation
-    let stdout = 'RELAY_OPTIMIZED\n';
-    if (code.includes('TokenBucketLimiter')) {
-      if (stdin.includes('CAPACITY=10') && stdin.includes('CONSUME=5')) {
-        stdout = 'CONSUMED: true, REMAINING: 5\n';
-      } else if (stdin.includes('CAPACITY=5') && stdin.includes('CONSUME=10')) {
-        if (code.includes('this.tokens -= tokensRequested;\n    return false;') || code.includes('this.tokens -= tokensRequested; return false;')) {
-          stdout = 'CONSUMED: false, REMAINING: -5\n';
-        } else {
-          stdout = 'CONSUMED: false, REMAINING: 5\n';
-        }
-      }
-    } else if (stdin.trim()) {
-      const parts = stdin.trim().split(/\s+/);
-      if (parts.length >= 2) {
-        stdout = `RELAY_OPTIMIZED (N=${parts[0]}, K=${parts[1]})\n`;
-      }
-    }
-
-    // Custom console output detection for Hello World test scripts
-    const printMatch = code.match(/(?:cout\s*<<|System\.out\.println|print|console\.log)\s*\(\s*["']([^"']+)["']/);
-    if (printMatch && printMatch[1]) {
-      stdout = `${printMatch[1]}\n`;
-    }
-
-    return {
-      token,
-      stdout,
-      stderr: null,
-      compile_output: null,
-      time: '0.024',
-      memory: 3840,
-      message: null,
-      status: { id: 3, description: 'Accepted' },
     };
   }
 }
