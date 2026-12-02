@@ -199,6 +199,7 @@ model TeamRoundProgress {
   roundId             String              @map("round_id")
   eligibilityStatus   EligibilityStatus   @default(PENDING) @map("eligibility_status")
   participationStatus ParticipationStatus @default(NOT_STARTED) @map("participation_status")
+  lockedLanguage      String?             @map("locked_language")
   score               Decimal             @default(0.00) @db.Decimal(6, 2) @map("score")
   scoreBreakdown      Json?               @map("score_breakdown")
   startedAt           DateTime?           @map("started_at")
@@ -213,6 +214,7 @@ model TeamRoundProgress {
   @@unique([teamId, roundId])
   @@index([teamId])
   @@index([roundId])
+  @@index([roundId, eligibilityStatus, score, submittedAt], map: "idx_trp_round_elig_score_sub")
   @@map("team_round_progress")
 }
 
@@ -234,9 +236,10 @@ model Submission {
   submissionStatus SubmissionStatus @default(PENDING) @map("submission_status")
   score            Decimal?         @db.Decimal(6, 2) @map("score")
   judge0Token      String?          @map("judge0_token")
-  isTestRun        Boolean          @default(false) @map("is_test_run")
-  questionId       String?          @map("question_id")
-  testCaseResults  Json?            @map("test_case_results")
+  isTestRun          Boolean          @default(false) @map("is_test_run")
+  questionId         String?          @map("question_id")
+  finalSubmissionKey String?          @unique @map("final_submission_key")
+  testCaseResults    Json?            @map("test_case_results")
   submittedAt      DateTime         @default(now()) @map("submitted_at")
   evaluatedAt      DateTime?        @map("evaluated_at")
   createdAt        DateTime         @default(now()) @map("created_at")
@@ -252,6 +255,7 @@ model Submission {
   @@index([questionId])
   @@index([submissionStatus])
   @@index([isTestRun])
+  @@index([teamId, roundId, isTestRun, questionId], map: "idx_sub_team_round_test_q")
   @@map("submissions")
 }
 
@@ -296,6 +300,7 @@ model ActivityLog {
   @@index([actorType, actorId])
   @@index([action])
   @@index([createdAt])
+  @@index([action, createdAt], map: "idx_act_action_created")
   @@map("activity_logs")
 }
 
@@ -326,6 +331,7 @@ model TeamSession {
 
   @@index([teamId, status])
   @@index([participantId, status])
+  @@index([teamId, participantId, lockStatus], map: "idx_ts_team_part_lock")
   @@index([lastActivityAt])
   @@map("team_sessions")
 }
@@ -514,6 +520,7 @@ model ProctoringIncident {
 
   @@index([teamId, roundNumber])
   @@index([participantId, roundNumber])
+  @@index([teamId, participantId, roundNumber, eventType, createdAt], map: "idx_proc_inc_dedup")
   @@index([sessionId])
   @@index([createdAt])
   @@map("proctoring_incidents")
