@@ -169,8 +169,6 @@ export const BugHuntArenaPage: React.FC = () => {
   const lastSavedCodeRef = useRef<string>('');
 
   // Test Runner State
-  const [selectedSampleIndex, setSelectedSampleIndex] = useState<number>(0);
-  const [customStdin, setCustomStdin] = useState('');
   const [isRunningCode, setIsRunningCode] = useState(false);
   const [runResult, setRunResult] = useState<BugHuntTestRunResultDto | null>(null);
   const [runApiError, setRunApiError] = useState<string | null>(null);
@@ -195,16 +193,20 @@ export const BugHuntArenaPage: React.FC = () => {
       const supported = (data.supportedLanguages && data.supportedLanguages.length > 0
         ? data.supportedLanguages
         : ['c', 'cpp', 'java', 'python']) as BugHuntLanguageCode[];
+      const lockedLang = (data.lockedLanguage || '').toLowerCase() as BugHuntLanguageCode;
       const draftLang = (draft?.language || '').toLowerCase() as BugHuntLanguageCode;
       const savedLocalLang = (localStorage.getItem(`ignitron_r2_lang_${data.questionId}`) || '').toLowerCase() as BugHuntLanguageCode;
       const defaultDataLang = (data.language || 'c').toLowerCase() as BugHuntLanguageCode;
-      const initialLang: BugHuntLanguageCode = supported.includes(draftLang)
-        ? draftLang
-        : supported.includes(savedLocalLang)
-        ? savedLocalLang
-        : supported.includes(defaultDataLang)
-        ? defaultDataLang
-        : (supported[0] || 'c');
+      const initialLang: BugHuntLanguageCode =
+        lockedLang && supported.includes(lockedLang)
+          ? lockedLang
+          : supported.includes(draftLang)
+          ? draftLang
+          : supported.includes(savedLocalLang)
+          ? savedLocalLang
+          : supported.includes(defaultDataLang)
+          ? defaultDataLang
+          : (supported[0] || 'c');
 
       const draftsMap: Record<string, string> = { ...(data.languageDrafts || {}) };
       if (draft?.sourceCode && draft.sourceCode.trim() !== '' && !draftsMap[initialLang]) {
@@ -243,6 +245,7 @@ export const BugHuntArenaPage: React.FC = () => {
   // Switch programming language while preserving independent per-language drafts
   const handleLanguageChange = async (newLang: BugHuntLanguageCode) => {
     if (newLang === selectedLanguage) return;
+    if (arenaState?.isLanguageLocked || Boolean(arenaState?.lockedLanguage)) return;
 
     if (autosaveTimeoutRef.current) {
       clearTimeout(autosaveTimeoutRef.current);
@@ -374,11 +377,13 @@ export const BugHuntArenaPage: React.FC = () => {
           message: `🎯 Defect Isolated: ${res.bugName || res.bugKey}!`,
         });
 
-        // Update local arena state with newly confirmed bug
+        // Update local arena state with newly confirmed bug and lock selected language
         setArenaState((prev) => {
           if (!prev) return prev;
           return {
             ...prev,
+            lockedLanguage: prev.lockedLanguage || selectedLanguage,
+            isLanguageLocked: true,
             identifiedCount: res.identifiedCount,
             isInvestigationComplete: res.isInvestigationComplete,
             isRepairUnlocked: res.isInvestigationComplete,
@@ -425,8 +430,7 @@ export const BugHuntArenaPage: React.FC = () => {
         questionId: arenaState?.questionId || '',
         sourceCode: repairCode,
         language: selectedLanguage,
-        sampleIndex: selectedSampleIndex === 99 ? undefined : selectedSampleIndex,
-        customStdin: selectedSampleIndex === 99 ? customStdin : undefined,
+        sampleIndex: 0,
       });
 
       setRunResult(res);
@@ -843,9 +847,9 @@ export const BugHuntArenaPage: React.FC = () => {
                   <select
                     value={selectedLanguage}
                     onChange={(e) => handleLanguageChange(e.target.value as BugHuntLanguageCode)}
-                    disabled={isLocked || isConcluded}
+                    disabled={isLocked || isConcluded || Boolean(arenaState?.isLanguageLocked)}
                     aria-label="Select programming language"
-                    className="bg-transparent text-[11px] font-mono font-bold uppercase text-white focus:outline-none cursor-pointer"
+                    className="bg-transparent text-[11px] font-mono font-bold uppercase text-white focus:outline-none cursor-pointer disabled:opacity-75 disabled:cursor-not-allowed"
                   >
                     {(arenaState?.supportedLanguages && arenaState.supportedLanguages.length > 0
                       ? arenaState.supportedLanguages
@@ -864,6 +868,12 @@ export const BugHuntArenaPage: React.FC = () => {
                       </option>
                     ))}
                   </select>
+                  {arenaState?.isLanguageLocked && (
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-200 text-[9px] font-mono font-bold uppercase">
+                      <Lock className="w-2.5 h-2.5" />
+                      LOCKED
+                    </span>
+                  )}
                 </div>
                 <span className="px-2.5 py-0.5 rounded text-[10px] font-mono font-bold uppercase bg-amber-500/20 text-amber-300 border border-amber-500/40">
                   BUGS IDENTIFIED: {identifiedCount} / {totalRequired}
@@ -1254,30 +1264,24 @@ export const BugHuntArenaPage: React.FC = () => {
                     <div className="flex items-center gap-2">
                       <Code2 className="w-4 h-4 text-emerald-400" />
                       <span className="text-white font-bold">solution.{langExtension}</span>
-                      <select
-                        value={selectedLanguage}
-                        onChange={(e) => handleLanguageChange(e.target.value as BugHuntLanguageCode)}
-                        disabled={isLocked || isConcluded}
-                        aria-label="Editor programming language"
-                        className="bg-emerald-950/80 border border-emerald-500/30 rounded-lg px-2 py-0.5 text-emerald-300 text-[11px] font-mono font-bold uppercase focus:outline-none cursor-pointer"
+                      <span
+                        title="Language is locked for the entire Round 02 challenge"
+                        className="inline-flex items-center gap-1.5 bg-purple-950/70 border border-purple-500/40 rounded-lg px-2.5 py-0.5 text-purple-200 text-[11px] font-mono font-bold uppercase"
                       >
-                        {(arenaState?.supportedLanguages && arenaState.supportedLanguages.length > 0
-                          ? arenaState.supportedLanguages
-                          : ['c', 'cpp', 'java', 'python']
-                        ).map((langKey) => (
-                          <option key={langKey} value={langKey} className="bg-[#02130a] text-white">
-                            {langKey === 'c'
-                              ? 'C (GCC 9.2.0)'
-                              : langKey === 'cpp'
-                              ? 'C++17 (GCC 9.2.0)'
-                              : langKey === 'java'
-                              ? 'Java (OpenJDK 13.0.1)'
-                              : langKey === 'python'
-                              ? 'Python (3.8.1)'
-                              : langKey.toUpperCase()}
-                          </option>
-                        ))}
-                      </select>
+                        <Lock className="w-3 h-3 text-purple-300" />
+                        <span>
+                          Locked Language:{' '}
+                          {selectedLanguage === 'c'
+                            ? 'C (GCC 9.2.0)'
+                            : selectedLanguage === 'cpp'
+                            ? 'C++17 (GCC 9.2.0)'
+                            : selectedLanguage === 'java'
+                            ? 'Java (OpenJDK 13.0.1)'
+                            : selectedLanguage === 'python'
+                            ? 'Python (3.8.1)'
+                            : selectedLanguage.toUpperCase()}
+                        </span>
+                      </span>
                       {verifiedBugKeys.length > 0 && (
                         <span className="hidden sm:inline-flex px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px]">
                           REPAIRS VERIFIED: {repairsVerifiedCount} / {totalRequired}
@@ -1334,67 +1338,48 @@ export const BugHuntArenaPage: React.FC = () => {
               </div>
 
               {/* Test Harness & Terminal Console Column (5/12) */}
-              <div className="lg:col-span-5 space-y-4 flex flex-col h-[580px]">
-                {/* Sample Test Case Selectors */}
-                <div className="p-3.5 rounded-2xl bg-[#02130a] border border-emerald-500/30 space-y-2">
-                  <span className="text-[11px] font-mono uppercase tracking-wider text-emerald-400 font-bold block">
-                    Select Test Scenario
-                  </span>
-                  <div className="flex items-center gap-2 text-xs font-mono">
-                    {arenaState?.sampleTestCases?.map((_, i) => (
-                      <button
-                        key={i}
-                        onClick={() => { setSelectedSampleIndex(i); setRunResult(null); setRunApiError(null); }}
-                        className={`px-3 py-1.5 rounded-xl transition-all ${
-                          selectedSampleIndex === i
-                            ? 'bg-emerald-500 text-slate-950 font-bold shadow-md shadow-emerald-500/30'
-                            : 'bg-emerald-950/40 text-emerald-300 hover:bg-emerald-900/50'
-                        }`}
-                      >
-                        Sample #{i + 1}
-                      </button>
-                    ))}
-                    <button
-                      onClick={() => { setSelectedSampleIndex(99); setRunResult(null); setRunApiError(null); }}
-                      className={`px-3 py-1.5 rounded-xl transition-all ${
-                        selectedSampleIndex === 99
-                          ? 'bg-emerald-500 text-slate-950 font-bold shadow-md shadow-emerald-500/30'
-                          : 'bg-emerald-950/40 text-emerald-300 hover:bg-emerald-900/50'
-                      }`}
-                    >
-                      Custom Stdin
-                    </button>
+              <div className="lg:col-span-5 space-y-3 flex flex-col min-h-[580px]">
+                {/* Single Visible Sample Test Case & Clear Instructions */}
+                <div className="p-3.5 rounded-2xl bg-[#02130a] border border-emerald-500/30 space-y-2.5">
+                  <div className="space-y-1">
+                    <span className="text-[11px] font-mono uppercase tracking-wider text-emerald-400 font-bold block">
+                      What you need to do:
+                    </span>
+                    <ol className="text-[11px] text-slate-300 space-y-0.5 list-decimal list-inside leading-relaxed">
+                      <li>First, investigate the provided starter code and identify the logical bugs in the Bug Investigation stage.</li>
+                      <li>Record the bugs by selecting the incorrect code and submitting your findings through the Bug Investigation interface.</li>
+                      <li>After completing the investigation, move to Code Repair.</li>
+                      <li>Fix the identified logical errors in the same programming language you selected earlier.</li>
+                      <li>Use the sample input provided in Test Case 01 to understand how the corrected program should behave.</li>
+                      <li>Click <strong>Run Test</strong> to execute your current code against this sample input.</li>
+                      <li>Compare your actual output with the expected output shown.</li>
+                      <li>If the outputs do not match, inspect your code, correct the errors, and run the test again.</li>
+                      <li>Once satisfied, click <strong>Final Submit</strong> to submit your repaired code for evaluation.</li>
+                    </ol>
                   </div>
 
-                  {/* Active Test Case Info */}
-                  {selectedSampleIndex !== 99 && arenaState?.sampleTestCases?.[selectedSampleIndex] && (
-                    <div className="p-3 rounded-xl bg-black/60 border border-emerald-500/20 text-xs font-mono space-y-1">
-                      <div className="text-slate-400 text-[11px]">
-                        Input: <code>{arenaState.sampleTestCases[selectedSampleIndex].stdin}</code>
-                      </div>
-                      <div className="text-emerald-300 text-[11px]">
-                        Expected Output:{' '}
-                        <code>{arenaState.sampleTestCases[selectedSampleIndex].expectedOutput}</code>
-                      </div>
-                      {arenaState.sampleTestCases[selectedSampleIndex].explanation && (
-                        <p className="text-[10px] text-slate-400 italic pt-1">
-                          {arenaState.sampleTestCases[selectedSampleIndex].explanation}
-                        </p>
-                      )}
+                  <div className="p-3 rounded-xl bg-black/60 border border-emerald-500/20 text-xs font-mono space-y-2">
+                    <div className="text-[11px] font-bold text-emerald-300">
+                      Test Case 01 — Student Result Calculation
                     </div>
-                  )}
+                    <div>
+                      <div className="text-slate-400 text-[10px] uppercase mb-0.5">Input:</div>
+                      <pre className="text-slate-100 text-[11px] bg-black/60 px-2 py-1 rounded border border-emerald-950/60">
+                        {arenaState?.sampleTestCases?.[0]?.stdin || '90 30 90'}
+                      </pre>
+                    </div>
+                    <div>
+                      <div className="text-emerald-300 text-[10px] uppercase mb-0.5">Expected Output:</div>
+                      <pre className="text-emerald-200 text-[11px] bg-black/60 px-2 py-1 rounded border border-emerald-950/60 whitespace-pre-wrap">
+                        {arenaState?.sampleTestCases?.[0]?.expectedOutput ||
+                          'Total: 210\nAverage: 70.00\nHighest: 90\nResult: FAIL'}
+                      </pre>
+                    </div>
+                  </div>
 
-                  {selectedSampleIndex === 99 && (
-                    <div className="space-y-1">
-                      <textarea
-                        rows={2}
-                        value={customStdin}
-                        onChange={(e) => setCustomStdin(e.target.value)}
-                        placeholder="e.g. 80 70 90"
-                        className="w-full bg-black/60 border border-emerald-500/30 rounded-xl p-2 font-mono text-xs text-white focus:outline-none focus:border-emerald-400"
-                      />
-                    </div>
-                  )}
+                  <p className="text-[10px] text-amber-300/90 bg-amber-950/30 border border-amber-500/30 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                    The visible test case is provided to help you understand and verify the expected program behaviour. Passing this example alone does not guarantee full marks. Your final submission will also be evaluated against additional hidden test cases.
+                  </p>
                 </div>
 
                 {/* Judge0 Execution Terminal Output */}

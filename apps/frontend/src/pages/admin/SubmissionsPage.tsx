@@ -35,6 +35,7 @@ export const SubmissionsPage: React.FC = () => {
   const [gradingModalOpen, setGradingModalOpen] = useState<boolean>(false);
   const [viewOnlyMode, setViewOnlyMode] = useState<boolean>(false);
   const [leftTab, setLeftTab] = useState<'code' | 'tests' | 'defects'>('code');
+  const [activeInspectionLang, setActiveInspectionLang] = useState<string>('c');
   const [selectedSubDetail, setSelectedSubDetail] = useState<AdminSubmissionDetailDto | null>(null);
   const [detailLoading, setDetailLoading] = useState<boolean>(false);
   const [gradeSubmitting, setGradeSubmitting] = useState<boolean>(false);
@@ -83,6 +84,7 @@ export const SubmissionsPage: React.FC = () => {
     try {
       const detail = await questionAndArenaService.getSubmissionDetail(sub.id);
       setSelectedSubDetail(detail);
+      setActiveInspectionLang((detail.submittedLanguage || detail.language || 'c').toLowerCase());
 
       // Pre-fill rubric
       if (detail.criteriaScores) {
@@ -562,12 +564,26 @@ export const SubmissionsPage: React.FC = () => {
                     </div>
 
                     <div className="flex items-center gap-2">
-                      <span className="font-mono text-[11px] text-slate-400 uppercase">
-                        {selectedSubDetail.language}
+                      {selectedSubDetail.roundNumber === 2 && (
+                        <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-purple-950/70 border border-purple-500/40 text-purple-200 uppercase">
+                          Locked: {(selectedSubDetail.lockedLanguage || selectedSubDetail.language).toUpperCase()}
+                        </span>
+                      )}
+                      <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-emerald-950/70 border border-emerald-500/40 text-emerald-300 uppercase">
+                        Submitted: {(selectedSubDetail.submittedLanguage || selectedSubDetail.language).toUpperCase()}
                       </span>
                       {leftTab === 'code' && (
                         <button
-                          onClick={() => handleCopyCode(selectedSubDetail.sourceCode)}
+                          onClick={() => {
+                            const submittedLang = (selectedSubDetail.submittedLanguage || selectedSubDetail.language || '').toLowerCase();
+                            const codeToCopy =
+                              selectedSubDetail.roundNumber === 2
+                                ? activeInspectionLang === submittedLang
+                                  ? selectedSubDetail.sourceCode
+                                  : selectedSubDetail.languageDrafts?.[activeInspectionLang] || ''
+                                : selectedSubDetail.sourceCode;
+                            if (codeToCopy) handleCopyCode(codeToCopy);
+                          }}
                           className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 transition text-[11px] cursor-pointer"
                         >
                           {copiedCode ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
@@ -581,9 +597,80 @@ export const SubmissionsPage: React.FC = () => {
                   <div className="flex-1 overflow-y-auto p-4 space-y-3 font-mono text-xs">
                     {leftTab === 'code' && (
                       <div className="space-y-3">
-                        <pre className="p-3 bg-slate-950/80 rounded-xl overflow-x-auto whitespace-pre leading-relaxed text-slate-100 border border-slate-800/80">
-                          {selectedSubDetail.sourceCode}
-                        </pre>
+                        {selectedSubDetail.roundNumber === 2 && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800">
+                            <div className="flex items-center gap-1.5">
+                              {(selectedSubDetail.supportedLanguages && selectedSubDetail.supportedLanguages.length > 0
+                                ? selectedSubDetail.supportedLanguages
+                                : ['c', 'cpp', 'java', 'python']
+                              ).map((langKey) => {
+                                const lowerLang = langKey.toLowerCase();
+                                const submittedLang = (selectedSubDetail.submittedLanguage || selectedSubDetail.language || '').toLowerCase();
+                                const isSubmittedTab = lowerLang === submittedLang;
+                                const hasSavedCode = isSubmittedTab
+                                  ? Boolean(selectedSubDetail.sourceCode?.trim())
+                                  : Boolean(selectedSubDetail.languageDrafts?.[lowerLang]?.trim());
+                                const label =
+                                  lowerLang === 'c'
+                                    ? 'C'
+                                    : lowerLang === 'cpp'
+                                    ? 'C++'
+                                    : lowerLang === 'java'
+                                    ? 'Java'
+                                    : lowerLang === 'python'
+                                    ? 'Python'
+                                    : lowerLang.toUpperCase();
+                                return (
+                                  <button
+                                    key={lowerLang}
+                                    type="button"
+                                    onClick={() => setActiveInspectionLang(lowerLang)}
+                                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                                      activeInspectionLang === lowerLang
+                                        ? 'bg-emerald-600 text-white'
+                                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                                    }`}
+                                  >
+                                    <span>{label}</span>
+                                    {isSubmittedTab && (
+                                      <span className="px-1 py-0.2 rounded bg-black/30 text-[9px] text-emerald-200 uppercase">
+                                        Final
+                                      </span>
+                                    )}
+                                    {!isSubmittedTab && hasSavedCode && (
+                                      <span className="w-1.5 h-1.5 rounded-full bg-amber-400" title="Saved draft available" />
+                                    )}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            <span className="text-[10px] text-slate-400 font-sans">
+                              {activeInspectionLang === (selectedSubDetail.submittedLanguage || selectedSubDetail.language || '').toLowerCase()
+                                ? 'Final Evaluated Submission'
+                                : 'Saved Workspace Draft'}
+                            </span>
+                          </div>
+                        )}
+
+                        {(() => {
+                          const submittedLang = (selectedSubDetail.submittedLanguage || selectedSubDetail.language || '').toLowerCase();
+                          const displayedCode =
+                            selectedSubDetail.roundNumber === 2
+                              ? activeInspectionLang === submittedLang
+                                ? selectedSubDetail.sourceCode
+                                : selectedSubDetail.languageDrafts?.[activeInspectionLang] || ''
+                              : selectedSubDetail.sourceCode;
+
+                          return displayedCode && displayedCode.trim() !== '' ? (
+                            <pre className="p-3 bg-slate-950/80 rounded-xl overflow-x-auto whitespace-pre leading-relaxed text-slate-100 border border-slate-800/80">
+                              {displayedCode}
+                            </pre>
+                          ) : (
+                            <div className="p-6 text-center rounded-xl bg-slate-950/60 border border-slate-800 text-slate-400 font-sans text-xs">
+                              No code saved for this language.
+                            </div>
+                          );
+                        })()}
 
                         {selectedSubDetail.compileOutput && (
                           <div className="p-3 bg-red-950/40 border border-red-900/60 rounded-xl text-red-200 space-y-1">
