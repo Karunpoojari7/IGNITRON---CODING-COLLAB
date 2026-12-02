@@ -2,31 +2,25 @@ import { NestFactory } from '@nestjs/core';
 import { Logger, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import cookieParser from 'cookie-parser';
+import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { AllExceptionsFilter } from './common/filters/http-exception.filter';
 import { LoggingInterceptor } from './common/interceptors/logging.interceptor';
-import { PrismaService } from './database/prisma.service';
 
 async function bootstrap() {
   const logger = new Logger('Bootstrap');
   const app = await NestFactory.create(AppModule);
 
-  // Synchronously ensure database schema compatibility before listening for traffic
-  try {
-    const prisma = app.get(PrismaService);
-    await prisma.ensureSchemaCompatibility();
-  } catch (err: any) {
-    logger.warn(`Schema self-healing warning on bootstrap: ${err?.message || err}`);
-  }
-
   const configService = app.get(ConfigService);
   const port = configService.get<number>('app.port') || 4000;
   const apiPrefix = configService.get<string>('app.apiPrefix') || 'api';
 
-  // Trust Render / reverse-proxy TLS headers (X-Forwarded-Proto, X-Forwarded-For)
+  // Trust Render / reverse-proxy TLS headers only for configured proxy hops (1 in production, 0 in direct local dev)
+  const isProdEnv = configService.get<string>('app.nodeEnv') === 'production';
+  const trustProxyHops = Number(process.env.TRUST_PROXY_HOPS ?? (isProdEnv ? 1 : 0));
   const httpAdapter = app.getHttpAdapter();
-  if (httpAdapter?.getInstance) {
-    httpAdapter.getInstance().set('trust proxy', 1);
+  if (httpAdapter?.getInstance && trustProxyHops > 0) {
+    httpAdapter.getInstance().set('trust proxy', trustProxyHops);
   }
 
   // Global API route prefix
@@ -43,11 +37,28 @@ async function bootstrap() {
   // Cookie parser middleware for HttpOnly JWT session tokens
   app.use(cookieParser());
 
-  // CORS configuration for local development and production Vercel frontend
-  const frontendUrlEnv = process.env.FRONTEND_URL;
+  // CORS configuration for explicitly approved production/staging and local dev origins
+  const frontendUrlEnv = process.env.FRONTEND_URL || process.env.ALLOWED_ORIGINS;
   const configuredOrigins = frontendUrlEnv
-    ? frontendUrlEnv.split(',').map((u) => u.trim().replace(/\/+$/, ''))
+    ? frontendUrlEnv.split(',').map((u) => u.trim().replace(/\/+$/, '')).filter(Boolean)
     : [];
+  const isProduction = configService.get<string>('app.nodeEnv') === 'production';
+
+  // Apply Helmet browser security headers
+  app.use(
+    helmet({
+      crossOriginResourcePolicy: { policy: 'cross-origin' },
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'self'"],
+          scriptSrc: ["'self'", "'unsafe-inline'"],
+          styleSrc: ["'self'", "'unsafe-inline'"],
+          imgSrc: ["'self'", 'data:', 'blob:'],
+          connectSrc: ["'self'", ...configuredOrigins],
+        },
+      },
+    }),
+  );
 
   app.enableCors({
     origin: (origin, callback) => {
@@ -56,26 +67,17 @@ async function bootstrap() {
         return callback(null, true);
       }
 
-      // Allow explicitly configured FRONTEND_URL(s)
+      // Allow explicitly configured FRONTEND_URL / ALLOWED_ORIGINS
       if (configuredOrigins.includes(origin)) {
         return callback(null, true);
       }
 
-      // Allow all Vercel production and preview deployments
-      if (/^https:\/\/.*\.vercel\.app$/.test(origin)) {
-        return callback(null, true);
-      }
-
-      // Allow local development and testing origins
+      // Allow local development origins only outside production
       if (
-        /^http:\/\/localhost:(5173|3000|4000)$/.test(origin) ||
-        /^http:\/\/127\.0\.0\.1:(5173|3000|4000)$/.test(origin)
+        !isProduction &&
+        (/^http:\/\/localhost:(5173|3000|4000)$/.test(origin) ||
+          /^http:\/\/127\.0\.0\.1:(5173|3000|4000)$/.test(origin))
       ) {
-        return callback(null, true);
-      }
-
-      // In non-production environments, allow origin
-      if (configService.get<string>('app.nodeEnv') !== 'production') {
         return callback(null, true);
       }
 
