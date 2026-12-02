@@ -102,6 +102,13 @@ export const QuestionPreviewPage: React.FC = () => {
     question?.rubric?.languageStarterCodes?.[activeLangTab] ?? question?.starterCode ?? '';
   const activeReferenceSolution =
     question?.rubric?.languageSolutions?.[activeLangTab] ?? '';
+  const activePlantedBugs = (() => {
+    const langMap = question?.rubric?.languagePlantedBugs;
+    if (langMap && typeof langMap === 'object' && Object.keys(langMap).length > 0) {
+      return Array.isArray(langMap[activeLangTab]) ? langMap[activeLangTab] : [];
+    }
+    return question?.plantedBugs || [];
+  })();
 
   return (
     <div className="min-h-screen bg-[#f8fafc] text-slate-900 pb-14">
@@ -538,22 +545,44 @@ export const QuestionPreviewPage: React.FC = () => {
                     {/* Planted Bugs (Round 2) */}
                     {roundNumber === 2 && (
                       <div className="bg-white rounded-2xl border border-rose-200 p-6 shadow-xs space-y-3">
-                        <h2 className="text-xs font-bold text-rose-900 uppercase tracking-wider flex items-center gap-1.5">
-                          <Bug className="w-4 h-4 text-rose-600" />
-                          <span>
-                            Administrator-Only Planted Defect Checklist ({question.plantedBugs?.length || 0})
-                          </span>
-                        </h2>
-                        {question.plantedBugs && question.plantedBugs.length > 0 ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h2 className="text-xs font-bold text-rose-900 uppercase tracking-wider flex items-center gap-1.5">
+                            <Bug className="w-4 h-4 text-rose-600" />
+                            <span>
+                              Administrator-Only Planted Defect Checklist — {activeLangTab.toUpperCase()} ({activePlantedBugs.length})
+                            </span>
+                          </h2>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {supportedLanguages.map((lang) => (
+                              <button
+                                key={lang}
+                                type="button"
+                                onClick={() => setActiveLangTab(lang)}
+                                className={`px-2.5 py-0.5 rounded text-[10px] font-mono font-bold uppercase border transition cursor-pointer ${
+                                  activeLangTab === lang
+                                    ? 'bg-rose-600 text-white border-rose-600'
+                                    : 'bg-rose-50 text-rose-800 border-rose-200 hover:bg-rose-100'
+                                }`}
+                              >
+                                {lang}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        {activePlantedBugs.length > 0 ? (
                           <div className="space-y-2.5">
-                            {question.plantedBugs.map((bug, idx) => (
+                            {activePlantedBugs.map((bug: any, idx: number) => (
                               <div
-                                key={idx}
+                                key={bug.key || idx}
                                 className="p-3.5 rounded-xl bg-rose-50/60 border border-rose-200 text-xs space-y-2"
                               >
-                                <div className="flex items-center justify-between font-bold">
+                                <div className="flex items-center justify-between font-bold flex-wrap gap-2">
                                   <span className="font-mono text-rose-950">
-                                    #{idx + 1} {bug.name || bug.key} (Line {bug.lineNumber})
+                                    #{idx + 1} {bug.name || bug.key} ({activeLangTab.toUpperCase()} Line {bug.lineNumber}
+                                    {bug.startOffset !== undefined && bug.endOffset !== undefined
+                                      ? ` • Offsets ${bug.startOffset}..${bug.endOffset}`
+                                      : ''}
+                                    )
                                   </span>
                                   <span className="px-2 py-0.5 rounded bg-rose-200 text-rose-900 font-mono text-[10px]">
                                     {bug.marks ?? 5} Marks
@@ -562,7 +591,7 @@ export const QuestionPreviewPage: React.FC = () => {
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-2 font-mono text-[11px]">
                                   <div>
                                     <span className="text-[10px] uppercase text-rose-600 font-bold block">
-                                      Faulty Expression:
+                                      Faulty Expression ({activeLangTab.toUpperCase()}):
                                     </span>
                                     <pre className="p-2 bg-white rounded border border-rose-300 text-rose-900 whitespace-pre-wrap">
                                       {bug.expression}
@@ -570,7 +599,7 @@ export const QuestionPreviewPage: React.FC = () => {
                                   </div>
                                   <div>
                                     <span className="text-[10px] uppercase text-emerald-600 font-bold block">
-                                      Reference Repair:
+                                      Reference Repair ({activeLangTab.toUpperCase()}):
                                     </span>
                                     <pre className="p-2 bg-white rounded border border-emerald-300 text-emerald-900 whitespace-pre-wrap">
                                       {bug.correctedExpression || '(not specified)'}
@@ -584,7 +613,9 @@ export const QuestionPreviewPage: React.FC = () => {
                             ))}
                           </div>
                         ) : (
-                          <p className="text-xs text-slate-500">No planted bugs configured.</p>
+                          <p className="text-xs text-rose-700 bg-rose-50 p-3 rounded-xl border border-rose-200">
+                            No planted bugs configured for <strong>{activeLangTab.toUpperCase()}</strong>.
+                          </p>
                         )}
                       </div>
                     )}

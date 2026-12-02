@@ -97,6 +97,9 @@ export const QuestionEditorPage: React.FC = () => {
     {},
   );
   const [formLanguageSolutions, setFormLanguageSolutions] = useState<Record<string, string>>({});
+  const [formLanguagePlantedBugs, setFormLanguagePlantedBugs] = useState<
+    Record<string, BugHuntPlantedBug[]>
+  >({});
   const [activeStarterLangTab, setActiveStarterLangTab] = useState<string>('javascript');
   const [activeSolutionLangTab, setActiveSolutionLangTab] = useState<string>('javascript');
 
@@ -135,6 +138,7 @@ export const QuestionEditorPage: React.FC = () => {
         formSupportedLanguages,
         formLanguageStarterCodes,
         formLanguageSolutions,
+        formLanguagePlantedBugs,
       }),
     [
       formRound,
@@ -157,6 +161,7 @@ export const QuestionEditorPage: React.FC = () => {
       formSupportedLanguages,
       formLanguageStarterCodes,
       formLanguageSolutions,
+      formLanguagePlantedBugs,
     ],
   );
 
@@ -215,6 +220,16 @@ export const QuestionEditorPage: React.FC = () => {
           [resolvedLang]: q.rubric?.languageStarterCodes?.[resolvedLang] || q.starterCode || '',
         };
         const solutionMap = { ...(q.rubric?.languageSolutions || {}) };
+        const rawLangBugs: Record<string, BugHuntPlantedBug[]> = q.rubric?.languagePlantedBugs
+          ? JSON.parse(JSON.stringify(q.rubric.languagePlantedBugs))
+          : {};
+        if (
+          (!rawLangBugs[resolvedLang] || rawLangBugs[resolvedLang].length === 0) &&
+          Array.isArray(q.plantedBugs) &&
+          q.plantedBugs.length > 0
+        ) {
+          rawLangBugs[resolvedLang] = JSON.parse(JSON.stringify(q.plantedBugs));
+        }
 
         const opts =
           q.options && q.options.length
@@ -247,6 +262,7 @@ export const QuestionEditorPage: React.FC = () => {
         setFormSupportedLanguages(rubricLangs);
         setFormLanguageStarterCodes(starterMap);
         setFormLanguageSolutions(solutionMap);
+        setFormLanguagePlantedBugs(rawLangBugs);
         setActiveStarterLangTab(resolvedLang);
         setActiveSolutionLangTab(resolvedLang);
 
@@ -271,6 +287,7 @@ export const QuestionEditorPage: React.FC = () => {
           formSupportedLanguages: rubricLangs,
           formLanguageStarterCodes: starterMap,
           formLanguageSolutions: solutionMap,
+          formLanguagePlantedBugs: rawLangBugs,
         });
       } catch (err: any) {
         if (!active) return;
@@ -333,78 +350,221 @@ export const QuestionEditorPage: React.FC = () => {
     }
   };
 
-  const handleStarterCodeChange = (newCode: string) => {
-    setFormStarterCode(newCode);
-    if (formType === 'BUG_HUNT' && formPlantedBugs.length > 0) {
-      const updatedBugs = formPlantedBugs.map((bug) => {
-        if (!bug.expression) return bug;
-        if (
-          bug.startOffset !== undefined &&
-          newCode.substring(bug.startOffset, bug.startOffset + bug.expression.length) ===
-            bug.expression
-        ) {
-          return bug;
-        }
-        const newIdx = newCode.indexOf(bug.expression);
-        if (newIdx !== -1) {
-          const newLine = newCode.substring(0, newIdx).split('\n').length;
-          return {
-            ...bug,
-            lineNumber: newLine,
-            startOffset: newIdx,
-            endOffset: newIdx + bug.expression.length,
-          };
-        }
+  const syncOffsetsInBugs = (bugs: BugHuntPlantedBug[], code: string): BugHuntPlantedBug[] =>
+    bugs.map((bug) => {
+      if (!bug.expression) {
+        return { ...bug, startOffset: undefined, endOffset: undefined };
+      }
+      if (
+        bug.startOffset !== undefined &&
+        code.substring(bug.startOffset, bug.startOffset + bug.expression.length) === bug.expression
+      ) {
         return bug;
+      }
+      const newIdx = code.indexOf(bug.expression);
+      if (newIdx !== -1) {
+        const newLine = code.substring(0, newIdx).split('\n').length;
+        return {
+          ...bug,
+          lineNumber: newLine,
+          startOffset: newIdx,
+          endOffset: newIdx + bug.expression.length,
+        };
+      }
+      return { ...bug, startOffset: undefined, endOffset: undefined };
+    });
+
+  const handleStarterCodeChange = (newCode: string, targetLang?: string) => {
+    const lang = (targetLang || formLanguage).toLowerCase();
+    if (lang === formLanguage.toLowerCase()) {
+      setFormStarterCode(newCode);
+    }
+    if (formType === 'BUG_HUNT') {
+      setFormLanguageStarterCodes((prev) => ({ ...prev, [lang]: newCode }));
+      setFormLanguagePlantedBugs((prev) => {
+        const currentLangBugs = prev[lang] || [];
+        if (currentLangBugs.length === 0) return prev;
+        const synced = syncOffsetsInBugs(currentLangBugs, newCode);
+        if (lang === formLanguage.toLowerCase()) {
+          setFormPlantedBugs(synced);
+        }
+        return { ...prev, [lang]: synced };
       });
-      setFormPlantedBugs(updatedBugs);
     }
   };
 
+  // Canonical list of logical bugs (union across primary & active language)
+  const logicalBugList = useMemo(() => {
+    const activeBugs = formLanguagePlantedBugs[activeStarterLangTab] || [];
+    const primaryBugs = formLanguagePlantedBugs[formLanguage] || formPlantedBugs || [];
+    const base = primaryBugs.length >= activeBugs.length ? primaryBugs : activeBugs;
+    return base;
+  }, [formLanguagePlantedBugs, activeStarterLangTab, formLanguage, formPlantedBugs]);
+
   const handleAddBugFromSelection = () => {
     if (!codeSelectionInfo) return;
-    const newBugKey = `BUG_${formPlantedBugs.length + 1}_${Date.now().toString().slice(-4)}`;
-    const newBug: BugHuntPlantedBug = {
-      key: newBugKey,
-      name: `Defect #${formPlantedBugs.length + 1}`,
-      description: `Identified defect at line ${codeSelectionInfo.line}`,
-      lineNumber: codeSelectionInfo.line,
-      expression: codeSelectionInfo.text,
-      startOffset: codeSelectionInfo.startOffset,
-      endOffset: codeSelectionInfo.endOffset,
-      correctedExpression: '',
-      notes: '',
-      marks: 5,
-      acceptableTokens: [codeSelectionInfo.text.trim()],
-    };
-    setFormPlantedBugs([...formPlantedBugs, newBug]);
+    const nextIdx = logicalBugList.length;
+    const newBugKey = `BUG_${nextIdx + 1}_${Date.now().toString().slice(-4)}`;
+    const newBugTitle = `Defect #${nextIdx + 1}`;
+    const newBugDesc = `Logical defect #${nextIdx + 1}`;
+
+    setFormLanguagePlantedBugs((prev) => {
+      const next = { ...prev };
+      for (const lang of formSupportedLanguages) {
+        const existingForLang = [...(next[lang] || [])];
+        if (lang === activeStarterLangTab) {
+          existingForLang.push({
+            key: newBugKey,
+            name: newBugTitle,
+            description: newBugDesc,
+            lineNumber: codeSelectionInfo.line,
+            expression: codeSelectionInfo.text,
+            startOffset: codeSelectionInfo.startOffset,
+            endOffset: codeSelectionInfo.endOffset,
+            correctedExpression: '',
+            notes: '',
+            marks: 5,
+            acceptableTokens: [codeSelectionInfo.text.trim()],
+          });
+        } else {
+          // Create empty placeholder for other languages — NEVER copy expressions across languages
+          existingForLang.push({
+            key: newBugKey,
+            name: newBugTitle,
+            description: newBugDesc,
+            lineNumber: 1,
+            expression: '',
+            correctedExpression: '',
+            notes: '',
+            marks: 5,
+            acceptableTokens: [],
+          });
+        }
+        next[lang] = existingForLang;
+      }
+      setFormPlantedBugs(next[formLanguage] || []);
+      return next;
+    });
+    setCodeSelectionInfo(null);
+  };
+
+  const handleCaptureIntoBug = (bugIndex: number) => {
+    if (!codeSelectionInfo) return;
+    const lang = activeStarterLangTab;
+    setFormLanguagePlantedBugs((prev) => {
+      const baseBug = logicalBugList[bugIndex];
+      const list = [...(prev[lang] || [])];
+      while (list.length <= bugIndex) {
+        const ref = logicalBugList[list.length];
+        list.push({
+          key: ref?.key || `BUG_${list.length + 1}`,
+          name: ref?.name || `Defect #${list.length + 1}`,
+          description: ref?.description || '',
+          lineNumber: 1,
+          expression: '',
+          correctedExpression: '',
+          marks: ref?.marks ?? 5,
+          acceptableTokens: [],
+        });
+      }
+      list[bugIndex] = {
+        ...list[bugIndex],
+        key: baseBug?.key || list[bugIndex].key,
+        name: baseBug?.name || list[bugIndex].name,
+        description: baseBug?.description || list[bugIndex].description,
+        marks: baseBug?.marks ?? list[bugIndex].marks ?? 5,
+        lineNumber: codeSelectionInfo.line,
+        expression: codeSelectionInfo.text,
+        startOffset: codeSelectionInfo.startOffset,
+        endOffset: codeSelectionInfo.endOffset,
+        acceptableTokens: [codeSelectionInfo.text.trim()],
+      };
+      const updated = { ...prev, [lang]: list };
+      if (lang === formLanguage) setFormPlantedBugs(list);
+      return updated;
+    });
     setCodeSelectionInfo(null);
   };
 
   const handleAddEmptyBug = () => {
-    const newBugKey = `BUG_${formPlantedBugs.length + 1}_${Date.now().toString().slice(-4)}`;
-    const newBug: BugHuntPlantedBug = {
-      key: newBugKey,
-      name: `Defect #${formPlantedBugs.length + 1}`,
-      description: 'Faulty logic defect',
-      lineNumber: 1,
-      expression: '',
-      correctedExpression: '',
-      notes: '',
-      marks: 5,
-      acceptableTokens: [],
-    };
-    setFormPlantedBugs([...formPlantedBugs, newBug]);
+    const nextIdx = logicalBugList.length;
+    const newBugKey = `BUG_${nextIdx + 1}_${Date.now().toString().slice(-4)}`;
+    const newBugTitle = `Defect #${nextIdx + 1}`;
+    setFormLanguagePlantedBugs((prev) => {
+      const next = { ...prev };
+      for (const lang of formSupportedLanguages) {
+        const existingForLang = [...(next[lang] || [])];
+        existingForLang.push({
+          key: newBugKey,
+          name: newBugTitle,
+          description: 'Faulty logic defect',
+          lineNumber: 1,
+          expression: '',
+          correctedExpression: '',
+          notes: '',
+          marks: 5,
+          acceptableTokens: [],
+        });
+        next[lang] = existingForLang;
+      }
+      setFormPlantedBugs(next[formLanguage] || []);
+      return next;
+    });
   };
 
   const handleRemoveBug = (index: number) => {
-    setFormPlantedBugs(formPlantedBugs.filter((_, idx) => idx !== index));
+    setFormLanguagePlantedBugs((prev) => {
+      const next: Record<string, BugHuntPlantedBug[]> = {};
+      for (const lang of Object.keys(prev)) {
+        next[lang] = (prev[lang] || []).filter((_, idx) => idx !== index);
+      }
+      setFormPlantedBugs(next[formLanguage] || []);
+      return next;
+    });
   };
 
-  const handleUpdateBug = (index: number, field: keyof BugHuntPlantedBug, val: any) => {
-    const updated = [...formPlantedBugs];
-    updated[index] = { ...updated[index], [field]: val };
-    setFormPlantedBugs(updated);
+  const handleUpdateBug = (
+    index: number,
+    field: keyof BugHuntPlantedBug,
+    val: any,
+    targetLang?: string,
+  ) => {
+    const isSharedField =
+      field === 'key' || field === 'name' || field === 'marks' || field === 'description';
+    const lang = targetLang || activeStarterLangTab;
+
+    setFormLanguagePlantedBugs((prev) => {
+      const next = { ...prev };
+      const langsToUpdate = isSharedField ? formSupportedLanguages : [lang];
+
+      for (const l of langsToUpdate) {
+        const list = [...(next[l] || [])];
+        while (list.length <= index) {
+          const ref = logicalBugList[list.length];
+          list.push({
+            key: ref?.key || `BUG_${list.length + 1}`,
+            name: ref?.name || `Defect #${list.length + 1}`,
+            description: ref?.description || '',
+            lineNumber: 1,
+            expression: '',
+            correctedExpression: '',
+            marks: ref?.marks ?? 5,
+            acceptableTokens: [],
+          });
+        }
+        let updatedBug = { ...list[index], [field]: val };
+        if (!isSharedField && field === 'expression') {
+          const code = formLanguageStarterCodes[l] || (l === formLanguage ? formStarterCode : '');
+          const synced = syncOffsetsInBugs([updatedBug], code);
+          updatedBug = synced[0];
+        }
+        list[index] = updatedBug;
+        next[l] = list;
+      }
+
+      setFormPlantedBugs(next[formLanguage] || []);
+      return next;
+    });
   };
 
   const handleAddSampleTest = () => {
@@ -447,12 +607,15 @@ export const QuestionEditorPage: React.FC = () => {
     setFeedback(null);
 
     if (formType === 'BUG_HUNT') {
-      if (!formStarterCode.trim()) {
+      const langsToValidate =
+        formSupportedLanguages.length > 0 ? formSupportedLanguages : [formLanguage];
+      const primaryCode = formLanguageStarterCodes[formLanguage] || formStarterCode;
+      if (!primaryCode.trim()) {
         setFeedback({ type: 'error', message: 'Starter code is required for Round 2 Bug Hunt.' });
         setSaving(false);
         return;
       }
-      if (formPlantedBugs.length === 0) {
+      if (logicalBugList.length === 0) {
         setFeedback({
           type: 'error',
           message: 'Please configure at least one planted bug for Round 2.',
@@ -460,18 +623,41 @@ export const QuestionEditorPage: React.FC = () => {
         setSaving(false);
         return;
       }
-      const unmappedBug = formPlantedBugs.find(
-        (b) => !b.expression || !formStarterCode.includes(b.expression),
-      );
-      if (unmappedBug) {
-        setFeedback({
-          type: 'error',
-          message: `Planted bug "${unmappedBug.name || unmappedBug.key}" expression ("${
-            unmappedBug.expression
-          }") does not match any substring in the starter code.`,
-        });
-        setSaving(false);
-        return;
+
+      for (const lang of langsToValidate) {
+        const code = formLanguageStarterCodes[lang] || (lang === formLanguage ? formStarterCode : '');
+        const bugs = formLanguagePlantedBugs[lang] || [];
+        if (formIsActive && !code.trim()) {
+          setFeedback({
+            type: 'error',
+            message: `Cannot publish: starter code is missing for enabled language "${lang.toUpperCase()}".`,
+          });
+          setSaving(false);
+          return;
+        }
+        for (let i = 0; i < logicalBugList.length; i++) {
+          const refBug = logicalBugList[i];
+          const langBug = bugs[i];
+          const expr = langBug?.expression || '';
+          if (formIsActive && !expr.trim()) {
+            setFeedback({
+              type: 'error',
+              message: `Cannot publish: bug "${refBug.name || refBug.key}" is missing a faulty expression for "${lang.toUpperCase()}".`,
+            });
+            setSaving(false);
+            return;
+          }
+          if (expr.trim() && !code.includes(expr)) {
+            setFeedback({
+              type: 'error',
+              message: `Validation error in "${lang.toUpperCase()}": bug "${
+                refBug.name || refBug.key
+              }" expression ("${expr}") does not exist in "${lang.toUpperCase()}" starter code.`,
+            });
+            setSaving(false);
+            return;
+          }
+        }
       }
     }
 
@@ -518,13 +704,17 @@ export const QuestionEditorPage: React.FC = () => {
                   formSupportedLanguages.length > 0 ? formSupportedLanguages : [formLanguage],
                 languageStarterCodes: {
                   ...formLanguageStarterCodes,
-                  [formLanguage]: formStarterCode,
+                  [formLanguage]: formLanguageStarterCodes[formLanguage] ?? formStarterCode,
                 },
+                languagePlantedBugs: formLanguagePlantedBugs,
                 languageSolutions: formLanguageSolutions,
               }
             : {}),
         },
-        plantedBugs: formType === 'BUG_HUNT' ? formPlantedBugs : null,
+        plantedBugs:
+          formType === 'BUG_HUNT'
+            ? formLanguagePlantedBugs[formLanguage] || formPlantedBugs
+            : null,
         sampleTestCases: formType !== 'MCQ' ? formSampleTestCases : null,
         hiddenTestCases: formType !== 'MCQ' ? formHiddenTestCases : null,
       };
@@ -993,13 +1183,7 @@ export const QuestionEditorPage: React.FC = () => {
                   onChange={(e) => {
                     const val = e.target.value;
                     if (formType === 'BUG_HUNT') {
-                      setFormLanguageStarterCodes((prev) => ({
-                        ...prev,
-                        [activeStarterLangTab]: val,
-                      }));
-                      if (activeStarterLangTab === formLanguage) {
-                        handleStarterCodeChange(val);
-                      }
+                      handleStarterCodeChange(val, activeStarterLangTab);
                     } else {
                       handleStarterCodeChange(val);
                     }
@@ -1011,32 +1195,48 @@ export const QuestionEditorPage: React.FC = () => {
                 />
 
                 {formType === 'BUG_HUNT' && codeSelectionInfo && (
-                  <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-[11px] flex items-center justify-between">
+                  <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-[11px] flex flex-wrap items-center justify-between gap-2">
                     <span>
-                      Selected at <strong>Line {codeSelectionInfo.line}</strong>:{' '}
+                      Selected in <strong>{activeStarterLangTab.toUpperCase()}</strong> at{' '}
+                      <strong>Line {codeSelectionInfo.line}</strong>:{' '}
                       <span className="font-mono font-bold">&quot;{codeSelectionInfo.text}&quot;</span>
                     </span>
-                    <button
-                      type="button"
-                      onClick={handleAddBugFromSelection}
-                      className="text-rose-700 hover:underline font-bold cursor-pointer"
-                    >
-                      Capture Bug →
-                    </button>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {logicalBugList.map((lb, idx) => (
+                        <button
+                          key={lb.key || idx}
+                          type="button"
+                          onClick={() => handleCaptureIntoBug(idx)}
+                          className="px-2 py-0.5 rounded bg-white border border-rose-300 text-rose-800 hover:bg-rose-100 font-bold cursor-pointer"
+                          title={`Set as ${activeStarterLangTab.toUpperCase()} expression for ${lb.name || lb.key}`}
+                        >
+                          Map to #{idx + 1}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={handleAddBugFromSelection}
+                        className="text-rose-700 hover:underline font-bold cursor-pointer ml-1"
+                      >
+                        + New Bug →
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
             )}
 
-            {/* SECTION C: PLANTED BUGS (Round 2) */}
+            {/* SECTION C: PLANTED BUGS (Round 2 — Synchronized Multi-Language) */}
             {formType === 'BUG_HUNT' && (
               <div className="bg-white rounded-2xl border border-rose-200 p-6 shadow-xs space-y-4">
-                <div className="flex items-center justify-between pb-2 border-b border-rose-200">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-rose-200">
                   <div className="flex items-center gap-2 text-rose-950 font-bold uppercase tracking-wider text-xs">
                     <span className="w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center text-[10px]">
                       C
                     </span>
-                    <span>Section C: Planted Bug Configuration ({formPlantedBugs.length} Bugs)</span>
+                    <span>
+                      Section C: Planted Bug Configuration — {activeStarterLangTab.toUpperCase()} ({logicalBugList.length} Logical Bugs)
+                    </span>
                   </div>
                   <button
                     type="button"
@@ -1044,43 +1244,111 @@ export const QuestionEditorPage: React.FC = () => {
                     className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg border border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100 transition cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    <span>Add Bug</span>
+                    <span>Add Logical Bug</span>
                   </button>
                 </div>
 
-                {formPlantedBugs.length === 0 ? (
+                {/* Synchronized Language Tabs in Section C */}
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 p-2.5 rounded-xl border border-slate-200">
+                  <span className="text-[11px] font-semibold text-slate-600">
+                    Configuring language implementation (synced with Section B):
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {formSupportedLanguages.map((langKey) => (
+                      <button
+                        key={langKey}
+                        type="button"
+                        onClick={() => setActiveStarterLangTab(langKey)}
+                        className={`px-3 py-1 rounded-lg text-[11px] font-mono font-bold uppercase border transition cursor-pointer ${
+                          activeStarterLangTab === langKey
+                            ? 'bg-rose-600 text-white border-rose-600'
+                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {langKey}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {logicalBugList.length === 0 ? (
                   <div className="p-4 rounded-xl border border-dashed border-slate-300 text-center text-slate-500">
-                    No planted bugs configured yet. Highlight text in the code above or click &quot;Add Bug&quot;.
+                    No planted bugs configured yet. Highlight text in Section B above or click &quot;Add Logical Bug&quot;.
                   </div>
                 ) : (
-                  <div className="space-y-3">
-                    {formPlantedBugs.map((bug, bIdx) => {
-                      const isExpressionInCode =
-                        !bug.expression || formStarterCode.includes(bug.expression);
+                  <div className="space-y-4">
+                    {logicalBugList.map((baseBug, bIdx) => {
+                      const activeLangBugs = formLanguagePlantedBugs[activeStarterLangTab] || [];
+                      const langBug = activeLangBugs[bIdx] || {
+                        key: baseBug.key,
+                        name: baseBug.name,
+                        description: baseBug.description,
+                        marks: baseBug.marks ?? 5,
+                        lineNumber: 1,
+                        expression: '',
+                        correctedExpression: '',
+                        acceptableTokens: [],
+                      };
+
+                      const activeCode =
+                        formLanguageStarterCodes[activeStarterLangTab] ||
+                        (activeStarterLangTab === formLanguage ? formStarterCode : '');
+                      const activeExpr = langBug.expression || '';
+                      const activeStatus: 'VALID' | 'INVALID' | 'INCOMPLETE' =
+                        !activeCode.trim() || !activeExpr.trim()
+                          ? 'INCOMPLETE'
+                          : activeCode.includes(activeExpr)
+                          ? 'VALID'
+                          : 'INVALID';
+
+                      const validLangCount = formSupportedLanguages.filter((l) => {
+                        const c =
+                          formLanguageStarterCodes[l] || (l === formLanguage ? formStarterCode : '');
+                        const lb = (formLanguagePlantedBugs[l] || [])[bIdx];
+                        const e = lb?.expression || '';
+                        return Boolean(c.trim() && e.trim() && c.includes(e));
+                      }).length;
+
                       return (
                         <div
-                          key={bIdx}
-                          className={`p-3.5 rounded-xl border space-y-2.5 ${
-                            isExpressionInCode
+                          key={baseBug.key || bIdx}
+                          className={`p-4 rounded-xl border space-y-3 ${
+                            activeStatus === 'VALID'
                               ? 'bg-slate-50 border-slate-200'
-                              : 'bg-rose-50/60 border-rose-300'
+                              : activeStatus === 'INVALID'
+                              ? 'bg-rose-50/70 border-rose-300'
+                              : 'bg-amber-50/40 border-amber-200'
                           }`}
                         >
-                          <div className="flex items-center justify-between">
-                            <div className="flex items-center gap-2">
+                          {/* Logical Bug Shared Header */}
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 flex-wrap">
                               <span className="font-mono font-bold text-slate-700 bg-white px-2 py-0.5 rounded border border-slate-200">
                                 #{bIdx + 1}
                               </span>
                               <input
                                 type="text"
-                                value={bug.name || `Defect #${bIdx + 1}`}
+                                value={baseBug.name || `Defect #${bIdx + 1}`}
                                 onChange={(e) => handleUpdateBug(bIdx, 'name', e.target.value)}
                                 className="font-bold text-slate-800 bg-transparent border-b border-transparent hover:border-slate-300 focus:border-emerald-500 px-1 py-0.5"
                               />
-                              {!isExpressionInCode && (
-                                <span className="text-[10px] font-bold text-rose-700 bg-rose-100 px-1.5 py-0.5 rounded flex items-center gap-1">
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-slate-200 text-slate-800">
+                                {validLangCount} / {formSupportedLanguages.length} Languages Valid
+                              </span>
+                              {activeStatus === 'VALID' && (
+                                <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
+                                  {activeStarterLangTab.toUpperCase()}: Valid
+                                </span>
+                              )}
+                              {activeStatus === 'INVALID' && (
+                                <span className="text-[10px] font-bold text-rose-700 bg-rose-100 px-2 py-0.5 rounded-full flex items-center gap-1">
                                   <AlertTriangle className="w-3 h-3" />
-                                  Expression not in starter code
+                                  {activeStarterLangTab.toUpperCase()}: Expression missing in starter code
+                                </span>
+                              )}
+                              {activeStatus === 'INCOMPLETE' && (
+                                <span className="text-[10px] font-bold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full">
+                                  {activeStarterLangTab.toUpperCase()}: Incomplete
                                 </span>
                               )}
                             </div>
@@ -1088,20 +1356,54 @@ export const QuestionEditorPage: React.FC = () => {
                               type="button"
                               onClick={() => handleRemoveBug(bIdx)}
                               className="text-slate-400 hover:text-rose-600 p-1 cursor-pointer"
-                              title="Remove bug"
+                              title="Remove logical bug across all languages"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </div>
 
-                          <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+                          {/* Per-language coverage pills */}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {formSupportedLanguages.map((l) => {
+                              const c =
+                                formLanguageStarterCodes[l] ||
+                                (l === formLanguage ? formStarterCode : '');
+                              const lb = (formLanguagePlantedBugs[l] || [])[bIdx];
+                              const e = lb?.expression || '';
+                              const st =
+                                !c.trim() || !e.trim()
+                                  ? 'INCOMPLETE'
+                                  : c.includes(e)
+                                  ? 'VALID'
+                                  : 'INVALID';
+                              return (
+                                <button
+                                  key={l}
+                                  type="button"
+                                  onClick={() => setActiveStarterLangTab(l)}
+                                  className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase border cursor-pointer ${
+                                    st === 'VALID'
+                                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                      : st === 'INVALID'
+                                      ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                      : 'bg-amber-50 text-amber-700 border-amber-200'
+                                  } ${activeStarterLangTab === l ? 'ring-2 ring-slate-400' : ''}`}
+                                >
+                                  {l} {st === 'VALID' ? '✓' : st === 'INVALID' ? '✗' : '○'}
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          {/* Shared Logical Bug Identity */}
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                             <div>
                               <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-                                Unique Key
+                                Logical Bug ID (Shared)
                               </label>
                               <input
                                 type="text"
-                                value={bug.key}
+                                value={baseBug.key}
                                 onChange={(e) => handleUpdateBug(bIdx, 'key', e.target.value)}
                                 className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-xs font-mono"
                                 required
@@ -1109,51 +1411,11 @@ export const QuestionEditorPage: React.FC = () => {
                             </div>
                             <div>
                               <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-                                Line
+                                Marks (Shared)
                               </label>
                               <input
                                 type="number"
-                                value={bug.lineNumber}
-                                onChange={(e) =>
-                                  handleUpdateBug(bIdx, 'lineNumber', Number(e.target.value))
-                                }
-                                className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-xs font-mono"
-                                min={1}
-                                required
-                              />
-                            </div>
-                            <div>
-                              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-                                Range (Offsets)
-                              </label>
-                              <span className="block px-2 py-1 bg-slate-100 border border-slate-200 rounded text-[11px] font-mono text-slate-700 truncate">
-                                {bug.startOffset !== undefined && bug.endOffset !== undefined
-                                  ? `${bug.startOffset}..${bug.endOffset}`
-                                  : 'Auto-sync'}
-                              </span>
-                            </div>
-                            <div className="sm:col-span-2">
-                              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-                                Faulty Expression
-                              </label>
-                              <input
-                                type="text"
-                                value={bug.expression}
-                                onChange={(e) => handleUpdateBug(bIdx, 'expression', e.target.value)}
-                                className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-xs font-mono"
-                                required
-                              />
-                            </div>
-                          </div>
-
-                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                            <div>
-                              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-                                Marks
-                              </label>
-                              <input
-                                type="number"
-                                value={bug.marks ?? 5}
+                                value={baseBug.marks ?? 5}
                                 onChange={(e) =>
                                   handleUpdateBug(bIdx, 'marks', Number(e.target.value))
                                 }
@@ -1164,50 +1426,120 @@ export const QuestionEditorPage: React.FC = () => {
                             </div>
                             <div>
                               <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-                                Corrected Expression (Admin Only)
+                                Root Cause Explanation (Shared)
                               </label>
                               <input
                                 type="text"
-                                value={bug.correctedExpression || ''}
+                                value={baseBug.description}
                                 onChange={(e) =>
-                                  handleUpdateBug(bIdx, 'correctedExpression', e.target.value)
+                                  handleUpdateBug(bIdx, 'description', e.target.value)
                                 }
-                                className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-xs font-mono"
-                              />
-                            </div>
-                            <div>
-                              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-                                Acceptable Tokens
-                              </label>
-                              <input
-                                type="text"
-                                value={(bug.acceptableTokens || []).join(', ')}
-                                onChange={(e) =>
-                                  handleUpdateBug(
-                                    bIdx,
-                                    'acceptableTokens',
-                                    e.target.value
-                                      .split(',')
-                                      .map((s) => s.trim())
-                                      .filter(Boolean),
-                                  )
-                                }
-                                className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-xs font-mono"
+                                className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-xs"
+                                required
                               />
                             </div>
                           </div>
 
-                          <div>
-                            <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-                              Defect Explanation / Root Cause
-                            </label>
-                            <input
-                              type="text"
-                              value={bug.description}
-                              onChange={(e) => handleUpdateBug(bIdx, 'description', e.target.value)}
-                              className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-xs"
-                              required
-                            />
+                          {/* Language-Specific Implementation Panel */}
+                          <div className="p-3 rounded-lg bg-white border border-slate-200 space-y-2">
+                            <div className="text-[10px] font-mono font-bold uppercase text-rose-700">
+                              {activeStarterLangTab.toUpperCase()} Source Implementation
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                              <div>
+                                <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                                  Line ({activeStarterLangTab.toUpperCase()})
+                                </label>
+                                <input
+                                  type="number"
+                                  value={langBug.lineNumber || 1}
+                                  onChange={(e) =>
+                                    handleUpdateBug(
+                                      bIdx,
+                                      'lineNumber',
+                                      Number(e.target.value),
+                                      activeStarterLangTab,
+                                    )
+                                  }
+                                  className="w-full px-2 py-1 bg-slate-50 border border-slate-200 rounded text-xs font-mono"
+                                  min={1}
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                                  Offsets (Auto)
+                                </label>
+                                <span className="block px-2 py-1 bg-slate-100 border border-slate-200 rounded text-[11px] font-mono text-slate-700 truncate">
+                                  {langBug.startOffset !== undefined &&
+                                  langBug.endOffset !== undefined
+                                    ? `${langBug.startOffset}..${langBug.endOffset}`
+                                    : 'Unmapped'}
+                                </span>
+                              </div>
+                              <div className="sm:col-span-2">
+                                <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                                  Faulty Expression ({activeStarterLangTab.toUpperCase()})
+                                </label>
+                                <input
+                                  type="text"
+                                  value={langBug.expression || ''}
+                                  onChange={(e) =>
+                                    handleUpdateBug(
+                                      bIdx,
+                                      'expression',
+                                      e.target.value,
+                                      activeStarterLangTab,
+                                    )
+                                  }
+                                  placeholder={`Exact faulty expression in ${activeStarterLangTab} code...`}
+                                  className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-xs font-mono"
+                                />
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <div>
+                                <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                                  Corrected Expression ({activeStarterLangTab.toUpperCase()}, Admin Only)
+                                </label>
+                                <input
+                                  type="text"
+                                  value={langBug.correctedExpression || ''}
+                                  onChange={(e) =>
+                                    handleUpdateBug(
+                                      bIdx,
+                                      'correctedExpression',
+                                      e.target.value,
+                                      activeStarterLangTab,
+                                    )
+                                  }
+                                  placeholder={`Expected repair in ${activeStarterLangTab}...`}
+                                  className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-xs font-mono"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                                  Acceptable Tokens ({activeStarterLangTab.toUpperCase()})
+                                </label>
+                                <input
+                                  type="text"
+                                  value={(langBug.acceptableTokens || []).join(', ')}
+                                  onChange={(e) =>
+                                    handleUpdateBug(
+                                      bIdx,
+                                      'acceptableTokens',
+                                      e.target.value
+                                        .split(',')
+                                        .map((s) => s.trim())
+                                        .filter(Boolean),
+                                      activeStarterLangTab,
+                                    )
+                                  }
+                                  placeholder="Comma-separated tokens..."
+                                  className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-xs font-mono"
+                                />
+                              </div>
+                            </div>
                           </div>
                         </div>
                       );
