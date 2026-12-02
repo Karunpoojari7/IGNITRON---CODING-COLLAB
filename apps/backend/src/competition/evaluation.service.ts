@@ -270,6 +270,35 @@ export class EvaluationService {
     }
 
     const roundNum = s.round?.roundNumber || 0;
+
+    let lockedLanguage: string | null = null;
+    let languageDrafts: Record<string, string> | undefined = undefined;
+    if (roundNum === 2 && s.roundId) {
+      const [progress, draft] = await Promise.all([
+        this.prisma.teamRoundProgress.findUnique({
+          where: { teamId_roundId: { teamId: s.teamId, roundId: s.roundId } },
+          select: { lockedLanguage: true },
+        }),
+        this.prisma.workspaceDraft.findUnique({
+          where: { teamId_roundId_caseNumber: { teamId: s.teamId, roundId: s.roundId, caseNumber: 1 } },
+          select: { languageDrafts: true },
+        }),
+      ]);
+      lockedLanguage = progress?.lockedLanguage || s.language || null;
+      const rawDrafts = (draft?.languageDrafts as Record<string, string>) || {};
+      const cleanedDrafts: Record<string, string> = {};
+      for (const [k, v] of Object.entries(rawDrafts)) {
+        if (typeof v === 'string' && v.trim() !== '') {
+          cleanedDrafts[k.toLowerCase()] = v;
+        }
+      }
+      // Final submitted sourceCode always takes precedence for the submitted language
+      if (s.language && typeof s.sourceCode === 'string' && s.sourceCode.trim() !== '') {
+        cleanedDrafts[s.language.toLowerCase()] = s.sourceCode;
+      }
+      languageDrafts = cleanedDrafts;
+    }
+
     const questionTitle =
       s.question?.title ||
       (roundNum === 1
@@ -299,6 +328,10 @@ export class EvaluationService {
       starterCode: s.question?.starterCode || null,
       caseNumber: s.question?.caseNumber || null,
       language: s.language,
+      lockedLanguage,
+      submittedLanguage: s.language,
+      supportedLanguages: roundNum === 2 ? ['c', 'cpp', 'java', 'python'] : [s.language],
+      languageDrafts,
       sourceCode: s.sourceCode,
       stdout: s.stdout,
       stderr: s.stderr,

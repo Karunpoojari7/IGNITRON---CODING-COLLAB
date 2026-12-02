@@ -1031,6 +1031,7 @@ export class EventAnalyticsService implements OnModuleInit {
           submissionStatus: finalStatus,
           score: awardedScore,
           isTestRun: false,
+          finalSubmissionKey: `${teamUser.id}:${round.id}:${question.id}`,
           testCaseResults: testResults as any,
           submittedAt: now,
           evaluatedAt: now,
@@ -1229,6 +1230,7 @@ export class EventAnalyticsService implements OnModuleInit {
             submissionStatus: finalStatus,
             score: awardedScore,
             isTestRun: false,
+            finalSubmissionKey: `${teamUser.id}:${round.id}:${q.id}`,
             testCaseResults: [
               {
                 caseIndex: 1,
