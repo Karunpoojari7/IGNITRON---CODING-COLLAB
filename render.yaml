@@ -40,6 +40,7 @@ services:
         sync: false
         # Note: Set to your deployed Vercel URL (e.g. https://your-project.vercel.app)
       - key: JUDGE0_API_URL
-        value: http://localhost:2358
+        sync: false
+        # Note: Required external Judge0 CE URL in production (do not use localhost)
       - key: JUDGE0_AUTH_TOKEN
         sync: false
