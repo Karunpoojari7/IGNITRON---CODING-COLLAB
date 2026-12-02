@@ -21,6 +21,13 @@ import { ArenaService } from './arena.service';
 import { EventAnalyticsService } from './event-analytics.service';
 import { RunBugHuntTestInputDto } from './dto/bug-hunt.dto';
 import {
+  SaveWorkspaceDraftDto,
+  SubmitWorkspaceDto,
+  TestRunAnalyticsDto,
+  SubmitAnalyticsCaseDto,
+  FocusEventDto,
+} from './dto/arena-request.dto';
+import {
   SaveMcqAnswerDto,
   SubmitMcqAnswersDto,
   ReportBugDto,
@@ -153,13 +160,7 @@ export class ArenaController {
   @HttpCode(HttpStatus.OK)
   async saveDraft(
     @CurrentUser() teamUser: AuthTeamUser,
-    @Body()
-    body: {
-      roundNumber: number;
-      caseNumber?: number;
-      sourceCode: string;
-      language: string;
-    },
+    @Body() body: SaveWorkspaceDraftDto,
   ) {
     const data = await this.arenaService.saveWorkspaceDraft(
       teamUser,
@@ -178,13 +179,7 @@ export class ArenaController {
   @HttpCode(HttpStatus.OK)
   async submitCode(
     @CurrentUser() teamUser: AuthTeamUser,
-    @Body()
-    body: {
-      roundNumber: number;
-      caseNumber?: number;
-      sourceCode: string;
-      language: string;
-    },
+    @Body() body: SubmitWorkspaceDto,
   ) {
     const data = await this.arenaService.submitCode(
       teamUser,
@@ -286,7 +281,7 @@ export class ArenaController {
   @HttpCode(HttpStatus.OK)
   async testRunAnalytics(
     @CurrentUser() teamUser: AuthTeamUser,
-    @Body() body: { questionId: string; sourceCode: string },
+    @Body() body: TestRunAnalyticsDto,
   ) {
     const data = await this.eventAnalyticsService.executeSampleTest(
       teamUser,
@@ -316,11 +311,7 @@ export class ArenaController {
   @HttpCode(HttpStatus.OK)
   async submitAnalyticsCase(
     @CurrentUser() teamUser: AuthTeamUser,
-    @Body()
-    body: {
-      caseNumber: 1 | 2 | 3;
-      answers: Array<{ questionId: string; selectedOption: 'A' | 'B' | 'C' | 'D' }>;
-    },
+    @Body() body: SubmitAnalyticsCaseDto,
   ) {
     const data = await this.eventAnalyticsService.submitCase(teamUser, body);
     return { success: true, data };
@@ -342,7 +333,7 @@ export class ArenaController {
   @Post('monitor/focus-event')
   async recordFocusEvent(
     @CurrentUser() teamUser: AuthTeamUser,
-    @Body() dto: { roundNumber: number; eventType: 'FOCUS_LOST' | 'TAB_SWITCH' | 'WINDOW_BLUR'; details?: string },
+    @Body() dto: FocusEventDto,
   ) {
     const result = await this.arenaService.recordFocusEvent(teamUser, dto);
     return {

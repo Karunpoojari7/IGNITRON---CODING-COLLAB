@@ -5,6 +5,7 @@ import {
   BadRequestException,
   NotFoundException,
   ForbiddenException,
+  ServiceUnavailableException,
   Logger,
 } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
@@ -21,6 +22,7 @@ import {
   OFFICIAL_JUDGE0_LANGUAGES,
   EXECUTION_LIMITS,
   BugHuntArenaStateDto,
+  BugHuntLanguageCode,
   ReportBugDto,
   ReportBugResultDto,
   RunBugHuntTestDto,
@@ -34,6 +36,7 @@ import {
   ROUND2_SUPPORTED_LANGUAGES,
   OFFICIAL_ROUND2_LANGUAGE_STARTERS,
   OFFICIAL_ROUND2_LANGUAGE_BUGS,
+  OFFICIAL_ROUND2_SAMPLE_TESTS,
   OFFICIAL_ROUND2_VERIFICATION_TESTS,
 } from './data/round2-multilang.config';
 
@@ -147,18 +150,33 @@ export class ArenaService {
     roundNumber: number,
     action: 'READ' | 'WRITE' | 'SUBMIT',
   ) {
-    // 1. Authoritative auto-conclusion check: if deadline passed, transition state immediately
-    await this.competitionService.autoConcludeActiveRoundIfExpired();
-
-    // 1a. Authoritative Anti-Cheat & Proctoring Lock Enforcement
-    await this.proctoringService.assertParticipantNotLocked(teamUser, roundNumber);
-
-    const round = await this.getRound(roundNumber);
-    const progress = await this.getOrCreateTeamProgress(teamUser.id, round.id, roundNumber);
-
-    const state = await this.prisma.competitionState.findUnique({
+    // 1. Authoritative state check; only trigger auto-conclusion when deadline actually expired
+    let state = await this.prisma.competitionState.findUnique({
       where: { id: 'global' },
     });
+
+    const checkNow = new Date();
+    if (
+      state?.deadlineAt &&
+      !state.isPaused &&
+      ['ROUND_1_ACTIVE', 'ROUND_2_ACTIVE', 'ROUND_3_ACTIVE'].includes(state.status) &&
+      checkNow.getTime() >= state.deadlineAt.getTime()
+    ) {
+      const concluded = await this.competitionService.autoConcludeActiveRoundIfExpired();
+      if (concluded) {
+        state = await this.prisma.competitionState.findUnique({
+          where: { id: 'global' },
+        });
+      }
+    }
+
+    // 1a. Parallelize proctoring lock enforcement & round lookup (no security state cached)
+    const [, round] = await Promise.all([
+      this.proctoringService.assertParticipantNotLocked(teamUser, roundNumber),
+      this.getRound(roundNumber),
+    ]);
+
+    const progress = await this.getOrCreateTeamProgress(teamUser.id, round.id, roundNumber);
 
     const now = new Date();
     const isCountdownActive = Boolean(
@@ -494,50 +512,57 @@ export class ArenaService {
       },
     });
 
-    // Ensure authoritative Submission record exists in submissions table
-    const existingSub = await this.prisma.submission.findFirst({
-      where: { teamId: teamUser.id, roundId: round.id, isTestRun: false },
-    });
+    // Ensure authoritative Submission record exists in submissions table (atomic + idempotent)
+    const finalSubmissionKey = `${teamUser.id}:${round.id}:ROUND`;
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM team_round_progress WHERE team_id = ${teamUser.id} AND round_id = ${round.id} FOR UPDATE`;
 
-    if (existingSub) {
-      await this.prisma.submission.update({
-        where: { id: existingSub.id },
-        data: {
-          sourceCode: JSON.stringify(answers),
-          language: 'json',
-          score: calculatedScore,
-          submissionStatus: 'EVALUATED',
-          testCaseResults: {
-            totalQuestions: questions.length,
-            answeredCount,
-            correctCount,
-            autoSubmit,
-          },
-          submittedAt: now,
-          evaluatedAt: now,
-        },
+      const existingSub = await tx.submission.findFirst({
+        where: { teamId: teamUser.id, roundId: round.id, isTestRun: false },
       });
-    } else {
-      await this.prisma.submission.create({
-        data: {
-          teamId: teamUser.id,
-          roundId: round.id,
-          sourceCode: JSON.stringify(answers),
-          language: 'json',
-          score: calculatedScore,
-          submissionStatus: 'EVALUATED',
-          isTestRun: false,
-          testCaseResults: {
-            totalQuestions: questions.length,
-            answeredCount,
-            correctCount,
-            autoSubmit,
+
+      if (existingSub) {
+        await tx.submission.update({
+          where: { id: existingSub.id },
+          data: {
+            sourceCode: JSON.stringify(answers),
+            language: 'json',
+            score: calculatedScore,
+            submissionStatus: 'EVALUATED',
+            finalSubmissionKey: existingSub.finalSubmissionKey || finalSubmissionKey,
+            testCaseResults: {
+              totalQuestions: questions.length,
+              answeredCount,
+              correctCount,
+              autoSubmit,
+            },
+            submittedAt: now,
+            evaluatedAt: now,
           },
-          submittedAt: now,
-          evaluatedAt: now,
-        },
-      });
-    }
+        });
+      } else {
+        await tx.submission.create({
+          data: {
+            teamId: teamUser.id,
+            roundId: round.id,
+            sourceCode: JSON.stringify(answers),
+            language: 'json',
+            score: calculatedScore,
+            submissionStatus: 'EVALUATED',
+            isTestRun: false,
+            finalSubmissionKey,
+            testCaseResults: {
+              totalQuestions: questions.length,
+              answeredCount,
+              correctCount,
+              autoSubmit,
+            },
+            submittedAt: now,
+            evaluatedAt: now,
+          },
+        });
+      }
+    });
 
     // Log activity
     await this.prisma.activityLog.create({
@@ -571,6 +596,70 @@ export class ArenaService {
   // ============================================================================
   // ROUND 2: BUG HUNT ARENA (INVESTIGATION & CODE REPAIR WORKFLOW)
   // ============================================================================
+
+  /**
+   * Resolves and enforces the team's single locked language for Round 2.
+   * Rejects any request attempting to use a different language once locked.
+   */
+  private async resolveAndEnforceRound2Language(
+    progress: { id: string; teamId: string; roundId: string; lockedLanguage?: string | null },
+    requestedLanguage?: string | null,
+    options: { lockIfUnset?: boolean; requireValid?: boolean } = {},
+  ): Promise<BugHuntLanguageCode | null> {
+    const normalizedRequested = (requestedLanguage || '').toLowerCase().trim();
+    if (normalizedRequested && !ROUND2_SUPPORTED_LANGUAGES.includes(normalizedRequested as any)) {
+      throw new BadRequestException(
+        `Language "${requestedLanguage}" is not supported for Round 2 Bug Hunt. Allowed languages: C (c), C++ (cpp), Java (java), Python (python).`,
+      );
+    }
+
+    let locked = (progress.lockedLanguage || '').toLowerCase().trim();
+    if (locked && !ROUND2_SUPPORTED_LANGUAGES.includes(locked as any)) {
+      locked = '';
+    }
+
+    if (!locked) {
+      const existingSub = await this.prisma.submission.findFirst({
+        where: { teamId: progress.teamId, roundId: progress.roundId, isTestRun: false },
+        select: { language: true },
+      });
+      const subLang = (existingSub?.language || '').toLowerCase().trim();
+      if (subLang && ROUND2_SUPPORTED_LANGUAGES.includes(subLang as any)) {
+        locked = subLang;
+        await this.prisma.teamRoundProgress.update({
+          where: { id: progress.id },
+          data: { lockedLanguage: locked },
+        });
+      }
+    }
+
+    if (locked) {
+      if (normalizedRequested && normalizedRequested !== locked) {
+        throw new BadRequestException(
+          `Your Round 2 language is locked to ${locked.toUpperCase()}. Switching to "${normalizedRequested.toUpperCase()}" is not permitted.`,
+        );
+      }
+      return locked as BugHuntLanguageCode;
+    }
+
+    if (!normalizedRequested) {
+      if (options.requireValid) {
+        throw new BadRequestException(
+          'A valid Round 2 programming language (c, cpp, java, python) is required.',
+        );
+      }
+      return null;
+    }
+
+    if (options.lockIfUnset) {
+      await this.prisma.teamRoundProgress.update({
+        where: { id: progress.id },
+        data: { lockedLanguage: normalizedRequested },
+      });
+    }
+
+    return normalizedRequested as BugHuntLanguageCode;
+  }
 
   /**
    * Contestant: Get current Bug Hunt arena state (Mission briefing, faulty code, isolated defects)
@@ -665,13 +754,34 @@ export class ArenaService {
     const isInvestigationComplete = plantedBugs.length > 0 ? teamReports.length >= plantedBugs.length : true;
     const isSubmitted = progress.participationStatus === 'SUBMITTED';
 
+    let lockedLang = await this.resolveAndEnforceRound2Language(progress, undefined, {
+      lockIfUnset: false,
+      requireValid: false,
+    });
+    if (!lockedLang && teamReports.length > 0 && draftRecord?.language) {
+      const draftLang = draftRecord.language.toLowerCase().trim();
+      if (ROUND2_SUPPORTED_LANGUAGES.includes(draftLang as any)) {
+        lockedLang = await this.resolveAndEnforceRound2Language(progress, draftLang, {
+          lockIfUnset: true,
+          requireValid: false,
+        });
+      }
+    }
+    const activeLang = lockedLang || defaultRound2Lang;
+    const isStudentResultAnalyzer = Boolean(question.title?.includes('Student Result Analyzer'));
+    const visibleSampleTests = isStudentResultAnalyzer
+      ? OFFICIAL_ROUND2_SAMPLE_TESTS.slice(0, 1)
+      : ((question.sampleTestCases as any[]) || []).slice(0, 1);
+
     return {
       roundNumber: 2,
       questionId: question.id,
       title: question.title,
       description: question.description,
-      faultyCode: languageStarterCodes[defaultRound2Lang] || question.starterCode || '',
-      language: defaultRound2Lang,
+      faultyCode: languageStarterCodes[activeLang] || question.starterCode || '',
+      language: activeLang,
+      lockedLanguage: lockedLang,
+      isLanguageLocked: Boolean(lockedLang),
       supportedLanguages,
       languageStarterCodes,
       languageDrafts,
@@ -685,8 +795,8 @@ export class ArenaService {
       // Strictly sanitize: Only return info for bugs the team has ALREADY isolated! Never expose un-identified bugs or planted answer locations.
       identifiedBugs: teamReports.map((r) => {
         const defaultLangBugs =
-          (rubric.languagePlantedBugs && rubric.languagePlantedBugs[defaultRound2Lang]) ||
-          (isOfficialRound2 && OFFICIAL_ROUND2_LANGUAGE_BUGS[defaultRound2Lang as keyof typeof OFFICIAL_ROUND2_LANGUAGE_BUGS]) ||
+          (rubric.languagePlantedBugs && rubric.languagePlantedBugs[activeLang]) ||
+          (isOfficialRound2 && OFFICIAL_ROUND2_LANGUAGE_BUGS[activeLang as keyof typeof OFFICIAL_ROUND2_LANGUAGE_BUGS]) ||
           plantedBugs;
         const bugDef = defaultLangBugs.find((b: any) => b.key === r.bugKey) || plantedBugs.find((b: any) => b.key === r.bugKey);
         const languageLocations: Record<string, { lineNumber: number; expression: string }> = {};
@@ -705,14 +815,14 @@ export class ArenaService {
           lineNumber: r.lineNumber,
           startOffset: bugDef?.startOffset ?? null,
           endOffset: bugDef?.endOffset ?? null,
-          language: defaultRound2Lang,
+          language: activeLang,
           languageLocations,
           identifiedAt: r.createdAt.toISOString(),
           bugName: bugDef?.name || r.bugKey,
           description: bugDef?.description,
         };
       }),
-      sampleTestCases: (question.sampleTestCases as any[]) || [],
+      sampleTestCases: visibleSampleTests,
       hasPerBugVerification,
       remainingSeconds,
       isPaused,
@@ -742,15 +852,11 @@ export class ArenaService {
 
     const rubric = (question.rubric as any) || {};
     const isOfficialRound2 = question.title?.includes('Student Result Analyzer') || question.title?.includes('Token Bucket');
-    const defaultLang = ROUND2_SUPPORTED_LANGUAGES.includes((question.language || '').toLowerCase() as any)
-      ? (question.language || '').toLowerCase()
-      : 'c';
-    const reqLang = (dto.language || defaultLang).toLowerCase() as keyof typeof OFFICIAL_ROUND2_LANGUAGE_BUGS;
-    if (!ROUND2_SUPPORTED_LANGUAGES.includes(reqLang as any)) {
-      throw new BadRequestException(
-        `Language "${dto.language}" is not supported for Round 2 Bug Hunt. Allowed languages: C (c), C++ (cpp), Java (java), Python (python).`,
-      );
-    }
+    const reqLang = (await this.resolveAndEnforceRound2Language(
+      progress,
+      dto.language,
+      { lockIfUnset: false, requireValid: true },
+    ))! as keyof typeof OFFICIAL_ROUND2_LANGUAGE_BUGS;
     const langPlantedBugs =
       (rubric.languagePlantedBugs && rubric.languagePlantedBugs[reqLang]) ||
       (isOfficialRound2 && OFFICIAL_ROUND2_LANGUAGE_BUGS[reqLang]) ||
@@ -960,10 +1066,11 @@ export class ArenaService {
       const isComplete = newCount >= plantedBugs.length;
       const bugIdMarks = Math.round((newCount / plantedBugs.length) * 20 * 100) / 100;
 
-      // Update intermediate score breakdown in progress
+      // Update intermediate score breakdown and lock language on first committed bug report
       await this.prisma.teamRoundProgress.update({
         where: { id: progress.id },
         data: {
+          lockedLanguage: progress.lockedLanguage || reqLang,
           score: bugIdMarks,
           scoreBreakdown: {
             bugIdentification: bugIdMarks,
@@ -1019,6 +1126,27 @@ export class ArenaService {
     };
   }
 
+  private async runWithConcurrencyLimit<T, R>(
+    items: T[],
+    limit: number,
+    worker: (item: T, index: number) => Promise<R>,
+  ): Promise<R[]> {
+    const results = new Array<R>(items.length);
+    let nextIndex = 0;
+    const workerCount = Math.min(Math.max(1, limit), items.length);
+
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (nextIndex < items.length) {
+          const currentIndex = nextIndex++;
+          results[currentIndex] = await worker(items[currentIndex], currentIndex);
+        }
+      }),
+    );
+
+    return results;
+  }
+
   /**
    * Contestant: Real execution of repaired code against administrator-configured visible test cases
    */
@@ -1027,7 +1155,7 @@ export class ArenaService {
     dto: RunBugHuntTestDto,
   ): Promise<BugHuntTestRunResultDto> {
     await this.verifyActiveParticipantSession(teamUser);
-    const { round } = await this.assertRoundAccess(teamUser, 2, 'READ');
+    const { round, progress } = await this.assertRoundAccess(teamUser, 2, 'READ');
 
     const question = await this.prisma.question.findFirst({
       where: { id: dto.questionId, roundId: round.id },
@@ -1037,33 +1165,26 @@ export class ArenaService {
       throw new NotFoundException('Round 2 Bug Hunt question not found.');
     }
 
-    const defaultLang = ROUND2_SUPPORTED_LANGUAGES.includes((question.language || '').toLowerCase() as any)
-      ? (question.language || '').toLowerCase()
-      : 'c';
-    const langKey = (dto.language || defaultLang).toLowerCase();
-    if (!ROUND2_SUPPORTED_LANGUAGES.includes(langKey as any)) {
-      throw new BadRequestException(
-        `Language "${dto.language}" is not supported for Round 2 Bug Hunt. Allowed languages: C (c), C++ (cpp), Java (java), Python (python).`,
-      );
-    }
+    const langKey = (await this.resolveAndEnforceRound2Language(progress, dto.language, {
+      lockIfUnset: false,
+      requireValid: true,
+    }))!;
     const langConfig = OFFICIAL_JUDGE0_LANGUAGES.find((l) => l.key === langKey)!;
 
     let stdinToUse = '';
     let expectedOutput: string | null = null;
-    const sampleIdx = dto.sampleIndex ?? 0;
+    const sampleIdx: number = 0;
 
-    const sampleTestCases = Array.isArray(question.sampleTestCases)
-      ? (question.sampleTestCases as Array<{ stdin?: string; expectedOutput?: string; explanation?: string }>)
-      : [];
+    const isStudentResultAnalyzer = Boolean(question.title?.includes('Student Result Analyzer'));
+    const sampleTestCases = isStudentResultAnalyzer
+      ? OFFICIAL_ROUND2_SAMPLE_TESTS.slice(0, 1)
+      : (
+          Array.isArray(question.sampleTestCases)
+            ? (question.sampleTestCases as Array<{ stdin?: string; expectedOutput?: string; explanation?: string }>)
+            : []
+        ).slice(0, 1);
 
-    if (sampleIdx === 99) {
-      // Custom Stdin execution
-      stdinToUse = dto.customStdin || '';
-      expectedOutput = null;
-    } else if (sampleTestCases[sampleIdx]) {
-      stdinToUse = sampleTestCases[sampleIdx].stdin || '';
-      expectedOutput = sampleTestCases[sampleIdx].expectedOutput || '';
-    } else if (sampleTestCases.length > 0) {
+    if (sampleTestCases[0]) {
       stdinToUse = sampleTestCases[0].stdin || '';
       expectedOutput = sampleTestCases[0].expectedOutput || '';
     }
@@ -1084,20 +1205,12 @@ export class ArenaService {
       );
     } catch (err: any) {
       this.logger.error(`Judge0 execution failed for sample test: ${err.message}`);
-      return {
-        status: 'RUNTIME_ERROR',
-        passed: false,
-        sampleIndex: sampleIdx,
-        stdin: stdinToUse,
-        expectedOutput,
-        actualOutput: null,
-        compileOutput: null,
-        stderr: err?.message || 'Execution service unreachable',
-        executionTimeSeconds: null,
-        memoryUsageKb: null,
-        message: 'Execution Service Unreachable',
-        executedAt: new Date().toISOString(),
-      };
+      if (err instanceof ServiceUnavailableException || err instanceof BadRequestException) {
+        throw err;
+      }
+      throw new ServiceUnavailableException(
+        'Code execution service is temporarily unavailable. Please try again later.',
+      );
     }
 
     const normStatus = this.judge0Client.normalizeStatus(execRes.status);
@@ -1160,8 +1273,10 @@ export class ArenaService {
     if (!normStatus.isCompilationError && sampleIdx !== 99) {
       // Evaluate all visible sample tests for accurate total sample pass count
       if (sampleTestCases.length > 1) {
-        const sampleResults = await Promise.all(
-          sampleTestCases.map(async (tc, idx) => {
+        const sampleResults = await this.runWithConcurrencyLimit(
+          sampleTestCases,
+          2,
+          async (tc, idx) => {
             if (idx === sampleIdx) return testPassed;
             try {
               const r = await this.judge0Client.execute(
@@ -1180,15 +1295,17 @@ export class ArenaService {
             } catch {
               return false;
             }
-          }),
+          },
         );
         sampleTestsPassedCount = sampleResults.filter(Boolean).length;
       }
 
-      // Evaluate per-bug verification checks via Judge0
+      // Evaluate per-bug verification checks via Judge0 (bounded concurrency)
       if (isOfficialRound2) {
-        const checkResults = await Promise.all(
-          OFFICIAL_ROUND2_VERIFICATION_TESTS.map(async (vt) => {
+        const checkResults = await this.runWithConcurrencyLimit(
+          OFFICIAL_ROUND2_VERIFICATION_TESTS,
+          2,
+          async (vt) => {
             try {
               const r = await this.judge0Client.execute(
                 codeToExecute,
@@ -1205,7 +1322,7 @@ export class ArenaService {
             } catch {
               return null;
             }
-          }),
+          },
         );
         verifiedBugKeys = checkResults.filter((k): k is string => Boolean(k));
       } else if (hasPerBugVerification) {
@@ -1213,8 +1330,10 @@ export class ArenaService {
           ...sampleTestCases,
           ...(Array.isArray(question.hiddenTestCases) ? (question.hiddenTestCases as any[]) : []),
         ];
-        const bugChecks = await Promise.all(
-          plantedBugs.map(async (b: any) => {
+        const bugChecks = await this.runWithConcurrencyLimit(
+          plantedBugs,
+          2,
+          async (b: any) => {
             const indices: number[] = Array.isArray(b.repairValidationTestIndices)
               ? b.repairValidationTestIndices
               : [];
@@ -1243,7 +1362,7 @@ export class ArenaService {
               }
             }
             return b.key as string;
-          }),
+          },
         );
         verifiedBugKeys = bugChecks.filter((k): k is string => Boolean(k));
       }
@@ -1430,11 +1549,10 @@ export class ArenaService {
     const { round, progress } = await this.assertRoundAccess(teamUser, roundNumber, 'WRITE');
 
     if (roundNumber === 2) {
-      if (!ROUND2_SUPPORTED_LANGUAGES.includes(language.toLowerCase() as any)) {
-        throw new BadRequestException(
-          `Language "${language}" is not supported for Round 2 Bug Hunt. Allowed languages: C (c), C++ (cpp), Java (java), Python (python).`,
-        );
-      }
+      await this.resolveAndEnforceRound2Language(progress, language, {
+        lockIfUnset: false,
+        requireValid: true,
+      });
       if (progress.participationStatus === 'SUBMITTED') {
         throw new BadRequestException('Round 2 has already been submitted by your team.');
       }
@@ -1581,6 +1699,13 @@ export class ArenaService {
     // 4. Assert Round Access (active status, timer, countdown, pause, eligibility)
     const { round, progress } = await this.assertRoundAccess(teamUser, roundNumber, 'SUBMIT');
 
+    if (roundNumber === 2) {
+      await this.resolveAndEnforceRound2Language(progress, language, {
+        lockIfUnset: false,
+        requireValid: true,
+      });
+    }
+
     // 5. Resolve Question
     let question = null;
     if (roundNumber === 2) {
@@ -1612,11 +1737,10 @@ export class ArenaService {
 
     // 6. Prevent Duplicate Submissions & Enforce Investigation Completion for Round 2
     if (roundNumber === 2) {
-      if (!ROUND2_SUPPORTED_LANGUAGES.includes(language.toLowerCase() as any)) {
-        throw new BadRequestException(
-          `Language "${language}" is not supported for Round 2 Bug Hunt. Allowed languages: C (c), C++ (cpp), Java (java), Python (python).`,
-        );
-      }
+      await this.resolveAndEnforceRound2Language(progress, language, {
+        lockIfUnset: false,
+        requireValid: true,
+      });
       if (progress.participationStatus === 'SUBMITTED') {
         throw new BadRequestException('Round 2 has already been submitted by your team.');
       }
@@ -1725,15 +1849,12 @@ export class ArenaService {
         );
       } catch (err: any) {
         this.logger.error(`Judge0 execution failed for test case ${tc.caseIndex}: ${err.message}`);
-        execRes = {
-          status: { id: 13, description: 'Internal Error' },
-          stdout: null,
-          stderr: err?.message || 'Execution service unreachable',
-          compile_output: null,
-          time: null,
-          memory: null,
-          token: null,
-        };
+        if (err instanceof ServiceUnavailableException || err instanceof BadRequestException) {
+          throw err;
+        }
+        throw new ServiceUnavailableException(
+          'Code execution service is temporarily unavailable. Please try again later.',
+        );
       }
 
       if (!firstToken && execRes.token) {
@@ -1915,39 +2036,47 @@ export class ArenaService {
 
     const now = new Date();
 
-    // 11. Create or Safely Upsert Persistent Submission Record
-    let submission;
-    const existingSubmission = await this.prisma.submission.findFirst({
-      where: {
-        teamId: teamUser.id,
-        roundId: round.id,
-        ...(roundNumber === 2 ? {} : { questionId: question?.id || null }),
-        isTestRun: false,
-      },
-    });
+    // 11. Atomically Create or Update Persistent Final Submission Record
+    const finalSubmissionKey = `${teamUser.id}:${round.id}:${roundNumber === 2 ? 'ROUND' : question?.id || 'ROUND'}`;
+    const submission = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM team_round_progress WHERE team_id = ${teamUser.id} AND round_id = ${round.id} FOR UPDATE`;
 
-    if (existingSubmission) {
-      submission = await this.prisma.submission.update({
-        where: { id: existingSubmission.id },
-        data: {
-          language: langConfig.key,
-          sourceCode,
-          stdin: testCasesToRun[0]?.stdin || null,
-          stdout: lastStdout,
-          stderr: firstStderr,
-          compileOutput: firstCompileOutput,
-          executionTime: maxExecutionTime > 0 ? String(maxExecutionTime) : null,
-          memoryUsage: maxMemoryUsage > 0 ? maxMemoryUsage : null,
-          submissionStatus: finalSubmissionStatus,
-          score: calculatedScore,
-          judge0Token: firstToken,
-          testCaseResults: allTestCaseResults,
-          submittedAt: now,
-          evaluatedAt: now,
+      const existingSubmission = await tx.submission.findFirst({
+        where: {
+          teamId: teamUser.id,
+          roundId: round.id,
+          ...(roundNumber === 2 ? {} : { questionId: question?.id || null }),
+          isTestRun: false,
         },
       });
-    } else {
-      submission = await this.prisma.submission.create({
+
+      if (existingSubmission) {
+        if (roundNumber === 2) {
+          throw new BadRequestException('Round 2 has already been submitted by your team.');
+        }
+        return await tx.submission.update({
+          where: { id: existingSubmission.id },
+          data: {
+            language: langConfig.key,
+            sourceCode,
+            stdin: testCasesToRun[0]?.stdin || null,
+            stdout: lastStdout,
+            stderr: firstStderr,
+            compileOutput: firstCompileOutput,
+            executionTime: maxExecutionTime > 0 ? String(maxExecutionTime) : null,
+            memoryUsage: maxMemoryUsage > 0 ? maxMemoryUsage : null,
+            submissionStatus: finalSubmissionStatus,
+            score: calculatedScore,
+            judge0Token: firstToken,
+            finalSubmissionKey: existingSubmission.finalSubmissionKey || finalSubmissionKey,
+            testCaseResults: allTestCaseResults,
+            submittedAt: now,
+            evaluatedAt: now,
+          },
+        });
+      }
+
+      return await tx.submission.create({
         data: {
           teamId: teamUser.id,
           roundId: round.id,
@@ -1964,12 +2093,13 @@ export class ArenaService {
           score: calculatedScore,
           judge0Token: firstToken,
           isTestRun: false,
+          finalSubmissionKey,
           testCaseResults: allTestCaseResults,
           submittedAt: now,
           evaluatedAt: now,
         },
       });
-    }
+    });
 
     // 12. Update Team Round Progress with Server-Authoritative Score
     if (roundNumber === 2) {
