@@ -1512,12 +1512,25 @@ export class ArenaService {
     }
 
     const isRound2BugHunt = roundNumber === 2;
+    const r2Rubric = (question?.rubric as Record<string, any>) || {};
+    const r2LanguageStarters = (r2Rubric.languageStarterCodes as Record<string, string>) || {};
+    const isOfficialRound2 = Boolean(
+      question?.title?.includes('Student Result Analyzer') ||
+      question?.title?.includes('Token Bucket'),
+    );
+    const lockedR2Lang =
+      isRound2BugHunt &&
+      ROUND2_SUPPORTED_LANGUAGES.includes((progress.lockedLanguage || '').toLowerCase() as any)
+        ? (progress.lockedLanguage as string).toLowerCase()
+        : '';
+
     const resolvedLanguage = isRound2BugHunt
-      ? ROUND2_SUPPORTED_LANGUAGES.includes((draft?.language || '').toLowerCase() as any)
-        ? (draft!.language as string).toLowerCase()
-        : ROUND2_SUPPORTED_LANGUAGES.includes((question?.language || '').toLowerCase() as any)
-          ? (question!.language as string).toLowerCase()
-          : 'c'
+      ? lockedR2Lang ||
+        (ROUND2_SUPPORTED_LANGUAGES.includes((draft?.language || '').toLowerCase() as any)
+          ? (draft!.language as string).toLowerCase()
+          : ROUND2_SUPPORTED_LANGUAGES.includes((question?.language || '').toLowerCase() as any)
+            ? (question!.language as string).toLowerCase()
+            : 'c')
       : draft?.language && draft.language !== 'typescript'
         ? draft.language
         : question?.language === 'typescript'
@@ -1525,16 +1538,23 @@ export class ArenaService {
           : question?.language || 'cpp';
 
     const draftLanguageMap = (draft?.languageDrafts as Record<string, string>) || {};
-    const resolvedSourceCode =
-      isRound2BugHunt && draftLanguageMap[resolvedLanguage]
-        ? draftLanguageMap[resolvedLanguage]
-        : draft?.sourceCode
+    const r2QuestionStarter =
+      r2LanguageStarters[resolvedLanguage] ||
+      (isOfficialRound2
+        ? OFFICIAL_ROUND2_LANGUAGE_STARTERS[resolvedLanguage as keyof typeof OFFICIAL_ROUND2_LANGUAGE_STARTERS]
+        : undefined) ||
+      question?.starterCode ||
+      '// Write your solution here\n';
+
+    const resolvedSourceCode = isRound2BugHunt
+      ? draftLanguageMap[resolvedLanguage] ||
+        (draft?.sourceCode && (!draft.language || draft.language.toLowerCase() === resolvedLanguage)
           ? draft.sourceCode
-          : isRound2BugHunt
-            ? OFFICIAL_ROUND2_LANGUAGE_STARTERS[resolvedLanguage as keyof typeof OFFICIAL_ROUND2_LANGUAGE_STARTERS] ||
-              question?.starterCode ||
-              '// Write your solution here\n'
-            : question?.starterCode || '// Write your solution here\n';
+          : undefined) ||
+        r2QuestionStarter
+      : draft?.sourceCode
+        ? draft.sourceCode
+        : question?.starterCode || '// Write your solution here\n';
 
     return {
       sourceCode: resolvedSourceCode,

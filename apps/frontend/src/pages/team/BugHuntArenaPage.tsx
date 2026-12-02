@@ -209,7 +209,13 @@ export const BugHuntArenaPage: React.FC = () => {
           : (supported[0] || 'c');
 
       const draftsMap: Record<string, string> = { ...(data.languageDrafts || {}) };
-      if (draft?.sourceCode && draft.sourceCode.trim() !== '' && !draftsMap[initialLang]) {
+      if (
+        draft?.sourceCode &&
+        draft.sourceCode.trim() !== '' &&
+        (draft.version ?? 0) > 0 &&
+        draftLang === initialLang &&
+        !draftsMap[initialLang]
+      ) {
         draftsMap[initialLang] = draft.sourceCode;
       }
 
@@ -1360,19 +1366,19 @@ export const BugHuntArenaPage: React.FC = () => {
 
                   <div className="p-3 rounded-xl bg-black/60 border border-emerald-500/20 text-xs font-mono space-y-2">
                     <div className="text-[11px] font-bold text-emerald-300">
-                      Test Case 01 — Student Result Calculation
+                      {`${(arenaState?.title || 'Bug Hunt').replace(/^Bug Hunt:\s*/i, '')} — Sample Test`}
                     </div>
                     <div>
                       <div className="text-slate-400 text-[10px] uppercase mb-0.5">Input:</div>
                       <pre className="text-slate-100 text-[11px] bg-black/60 px-2 py-1 rounded border border-emerald-950/60">
-                        {arenaState?.sampleTestCases?.[0]?.stdin || '90 30 90'}
+                        {arenaState?.sampleTestCases?.[0]?.stdin || ''}
                       </pre>
                     </div>
                     <div>
                       <div className="text-emerald-300 text-[10px] uppercase mb-0.5">Expected Output:</div>
                       <pre className="text-emerald-200 text-[11px] bg-black/60 px-2 py-1 rounded border border-emerald-950/60 whitespace-pre-wrap">
                         {arenaState?.sampleTestCases?.[0]?.expectedOutput ||
-                          'Total: 210\nAverage: 70.00\nHighest: 90\nResult: FAIL'}
+                          'No expected output configured.'}
                       </pre>
                     </div>
                   </div>
