@@ -857,14 +857,30 @@ export class ArenaService {
       dto.language,
       { lockIfUnset: false, requireValid: true },
     ))! as keyof typeof OFFICIAL_ROUND2_LANGUAGE_BUGS;
+    const hasCustomLanguageBugMap =
+      rubric.languagePlantedBugs &&
+      typeof rubric.languagePlantedBugs === 'object' &&
+      Object.keys(rubric.languagePlantedBugs).length > 0;
+
     const langPlantedBugs =
       (rubric.languagePlantedBugs && rubric.languagePlantedBugs[reqLang]) ||
       (isOfficialRound2 && OFFICIAL_ROUND2_LANGUAGE_BUGS[reqLang]) ||
       null;
 
-    const plantedBugs = langPlantedBugs ||
-      (question.plantedBugs as any[]) ||
-      (question.title === 'Bug Hunt: Distributed Token Bucket Rate Limiter' ? OFFICIAL_ROUND2_PLANTED_BUGS : []);
+    if (hasCustomLanguageBugMap && (!Array.isArray(langPlantedBugs) || langPlantedBugs.length === 0)) {
+      throw new BadRequestException(
+        `Planted bug mappings are not configured for language "${reqLang.toUpperCase()}".`,
+      );
+    }
+
+    const plantedBugs =
+      langPlantedBugs ||
+      ((question.language || '').toLowerCase() === reqLang
+        ? (question.plantedBugs as any[])
+        : null) ||
+      (question.title === 'Bug Hunt: Distributed Token Bucket Rate Limiter'
+        ? OFFICIAL_ROUND2_PLANTED_BUGS
+        : []);
 
     // Fetch existing identified defects for this team
     const existingReports = await this.prisma.teamBugReport.findMany({

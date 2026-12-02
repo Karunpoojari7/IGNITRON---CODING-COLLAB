@@ -458,10 +458,187 @@ export class QuestionsService implements OnModuleInit {
   }
 
   /**
+   * Validate and normalize Round 2 Bug Hunt multi-language configuration:
+   * - Auto-calculates exact lineNumber, startOffset, and endOffset per language from that language's starter code.
+   * - Never copies expressions/offsets across languages.
+   * - Prevents publishing (isActive: true) if any enabled language has missing starter code or unmapped bug expressions.
+   * - Preserves existing non-empty reference solutions when an empty tab is submitted.
+   */
+  private validateAndNormalizeRound2Config(
+    payload: {
+      type?: QuestionType | string;
+      language?: string | null;
+      starterCode?: string | null;
+      plantedBugs?: any[] | null;
+      rubric?: Record<string, any> | null;
+      isActive?: boolean;
+    },
+    existing?: {
+      type?: string;
+      language?: string | null;
+      starterCode?: string | null;
+      plantedBugs?: any;
+      rubric?: any;
+      isActive?: boolean;
+    },
+  ) {
+    const qType = payload.type ?? existing?.type;
+    if (qType !== 'BUG_HUNT') {
+      return {
+        starterCode: payload.starterCode,
+        plantedBugs: payload.plantedBugs,
+        rubric: payload.rubric,
+      };
+    }
+
+    const primaryLang = (
+      (payload.language !== undefined ? payload.language : existing?.language) || 'javascript'
+    )
+      .toLowerCase()
+      .trim();
+    const isPublishing =
+      payload.isActive !== undefined ? payload.isActive : (existing?.isActive ?? false);
+
+    const existingRubric = (existing?.rubric as Record<string, any>) || {};
+    const incomingRubric = (payload.rubric as Record<string, any>) || {};
+
+    const supportedLanguages: string[] = Array.isArray(incomingRubric.supportedLanguages)
+      ? incomingRubric.supportedLanguages.map((l: string) => l.toLowerCase().trim()).filter(Boolean)
+      : Array.isArray(existingRubric.supportedLanguages)
+      ? existingRubric.supportedLanguages.map((l: string) => l.toLowerCase().trim()).filter(Boolean)
+      : [primaryLang];
+
+    if (!supportedLanguages.includes(primaryLang)) {
+      supportedLanguages.unshift(primaryLang);
+    }
+
+    const languageStarterCodes: Record<string, string> = {
+      ...(existingRubric.languageStarterCodes || {}),
+      ...(incomingRubric.languageStarterCodes || {}),
+    };
+    const primaryStarter =
+      payload.starterCode !== undefined ? payload.starterCode || '' : (existing?.starterCode || '');
+    if (primaryStarter) {
+      languageStarterCodes[primaryLang] = primaryStarter;
+    }
+
+    // Protect existing non-empty reference solutions from accidental empty overwrite
+    const mergedSolutions: Record<string, string> = {
+      ...(existingRubric.languageSolutions || {}),
+    };
+    if (incomingRubric.languageSolutions && typeof incomingRubric.languageSolutions === 'object') {
+      for (const [lang, sol] of Object.entries(incomingRubric.languageSolutions)) {
+        if (typeof sol === 'string' && sol.trim().length > 0) {
+          mergedSolutions[lang.toLowerCase()] = sol;
+        }
+      }
+    }
+
+    const rawLangBugs: Record<string, any[]> = {
+      ...(existingRubric.languagePlantedBugs || {}),
+      ...(incomingRubric.languagePlantedBugs || {}),
+    };
+
+    const incomingPrimaryBugs =
+      payload.plantedBugs !== undefined
+        ? payload.plantedBugs
+        : (existing?.plantedBugs as any[] | null);
+
+    if (
+      Array.isArray(incomingPrimaryBugs) &&
+      incomingPrimaryBugs.length > 0 &&
+      (!rawLangBugs[primaryLang] || rawLangBugs[primaryLang].length === 0)
+    ) {
+      rawLangBugs[primaryLang] = incomingPrimaryBugs;
+    }
+
+    const normalizedLangBugs: Record<string, any[]> = {};
+
+    for (const lang of supportedLanguages) {
+      const code = languageStarterCodes[lang] || '';
+      const bugsForLang = Array.isArray(rawLangBugs[lang]) ? rawLangBugs[lang] : [];
+
+      if (isPublishing && !code.trim()) {
+        throw new BadRequestException(
+          `Cannot publish Round 2 mission: starter code is missing for enabled language "${lang.toUpperCase()}".`,
+        );
+      }
+
+      normalizedLangBugs[lang] = bugsForLang.map((bug: any) => {
+        const expr = typeof bug.expression === 'string' ? bug.expression : '';
+        if (!expr.trim()) {
+          if (isPublishing) {
+            throw new BadRequestException(
+              `Cannot publish Round 2 mission: bug "${bug.name || bug.key}" is missing a faulty expression for "${lang.toUpperCase()}".`,
+            );
+          }
+          return { ...bug };
+        }
+
+        // Preserve existing offset if it still matches exact substring; otherwise recompute via indexOf
+        let matchIdx = -1;
+        if (
+          typeof bug.startOffset === 'number' &&
+          bug.startOffset >= 0 &&
+          code.substring(bug.startOffset, bug.startOffset + expr.length) === expr
+        ) {
+          matchIdx = bug.startOffset;
+        } else {
+          matchIdx = code.indexOf(expr);
+        }
+
+        if (matchIdx === -1) {
+          if (isPublishing) {
+            throw new BadRequestException(
+              `Cannot publish Round 2 mission: faulty expression "${expr}" for bug "${
+                bug.name || bug.key
+              }" was not found in "${lang.toUpperCase()}" starter code.`,
+            );
+          }
+          return { ...bug, startOffset: undefined, endOffset: undefined };
+        }
+
+        const lineNumber = code.substring(0, matchIdx).split('\n').length;
+        return {
+          ...bug,
+          lineNumber,
+          startOffset: matchIdx,
+          endOffset: matchIdx + expr.length,
+        };
+      });
+
+      if (isPublishing && normalizedLangBugs[lang].length === 0) {
+        throw new BadRequestException(
+          `Cannot publish Round 2 mission: no planted bugs configured for enabled language "${lang.toUpperCase()}".`,
+        );
+      }
+    }
+
+    const syncedPrimaryBugs =
+      normalizedLangBugs[primaryLang] && normalizedLangBugs[primaryLang].length > 0
+        ? normalizedLangBugs[primaryLang]
+        : incomingPrimaryBugs;
+
+    return {
+      starterCode: languageStarterCodes[primaryLang] ?? primaryStarter,
+      plantedBugs: syncedPrimaryBugs,
+      rubric: {
+        ...existingRubric,
+        ...incomingRubric,
+        supportedLanguages,
+        languageStarterCodes,
+        languageSolutions: mergedSolutions,
+        languagePlantedBugs: normalizedLangBugs,
+      },
+    };
+  }
+
+  /**
    * Create question (Admin)
    */
   async createQuestion(dto: CreateQuestionDto): Promise<QuestionDto> {
     const round = await this.getRoundByNumber(dto.roundNumber);
+    const r2Normalized = this.validateAndNormalizeRound2Config(dto);
 
     const question = await this.prisma.question.create({
       data: {
@@ -471,7 +648,8 @@ export class QuestionsService implements OnModuleInit {
         caseNumber: dto.caseNumber,
         title: dto.title.trim(),
         description: dto.description.trim(),
-        starterCode: dto.starterCode,
+        starterCode:
+          dto.type === 'BUG_HUNT' ? r2Normalized.starterCode : dto.starterCode,
         language: dto.language,
         marks: dto.marks !== undefined ? dto.marks : (dto.roundNumber === 2 ? 100 : 2.0),
         options: dto.options ? (dto.options as any) : null,
@@ -479,8 +657,18 @@ export class QuestionsService implements OnModuleInit {
         explanation: dto.explanation,
         sampleTestCases: dto.sampleTestCases ? (dto.sampleTestCases as any) : null,
         hiddenTestCases: dto.hiddenTestCases ? (dto.hiddenTestCases as any) : null,
-        plantedBugs: dto.plantedBugs ? (dto.plantedBugs as any) : null,
-        rubric: dto.rubric ? (dto.rubric as any) : null,
+        plantedBugs:
+          dto.type === 'BUG_HUNT'
+            ? (r2Normalized.plantedBugs as any)
+            : dto.plantedBugs
+            ? (dto.plantedBugs as any)
+            : null,
+        rubric:
+          dto.type === 'BUG_HUNT'
+            ? (r2Normalized.rubric as any)
+            : dto.rubric
+            ? (dto.rubric as any)
+            : null,
         isActive: dto.isActive !== undefined ? dto.isActive : true,
       },
       include: { round: { select: { roundNumber: true } } },
@@ -526,16 +714,24 @@ export class QuestionsService implements OnModuleInit {
       roundId = round.id;
     }
 
+    const r2Normalized = this.validateAndNormalizeRound2Config(dto, existing);
+    const effectiveType = dto.type ?? existing.type;
+
     const updated = await this.prisma.question.update({
       where: { id },
       data: {
         roundId,
-        type: dto.type ?? existing.type,
+        type: effectiveType,
         orderNumber: dto.orderNumber ?? existing.orderNumber,
         caseNumber: dto.caseNumber !== undefined ? dto.caseNumber : existing.caseNumber,
         title: dto.title ? dto.title.trim() : existing.title,
         description: dto.description ? dto.description.trim() : existing.description,
-        starterCode: dto.starterCode !== undefined ? dto.starterCode : existing.starterCode,
+        starterCode:
+          effectiveType === 'BUG_HUNT'
+            ? r2Normalized.starterCode
+            : dto.starterCode !== undefined
+            ? dto.starterCode
+            : existing.starterCode,
         language: dto.language !== undefined ? dto.language : existing.language,
         marks: dto.marks !== undefined ? dto.marks : existing.marks,
         options: dto.options !== undefined ? (dto.options as any) : existing.options,
@@ -543,8 +739,18 @@ export class QuestionsService implements OnModuleInit {
         explanation: dto.explanation !== undefined ? dto.explanation : existing.explanation,
         sampleTestCases: dto.sampleTestCases !== undefined ? (dto.sampleTestCases as any) : existing.sampleTestCases,
         hiddenTestCases: dto.hiddenTestCases !== undefined ? (dto.hiddenTestCases as any) : existing.hiddenTestCases,
-        plantedBugs: dto.plantedBugs !== undefined ? (dto.plantedBugs as any) : existing.plantedBugs,
-        rubric: dto.rubric !== undefined ? (dto.rubric as any) : existing.rubric,
+        plantedBugs:
+          effectiveType === 'BUG_HUNT'
+            ? (r2Normalized.plantedBugs as any)
+            : dto.plantedBugs !== undefined
+            ? (dto.plantedBugs as any)
+            : existing.plantedBugs,
+        rubric:
+          effectiveType === 'BUG_HUNT'
+            ? (r2Normalized.rubric as any)
+            : dto.rubric !== undefined
+            ? (dto.rubric as any)
+            : existing.rubric,
         isActive: dto.isActive !== undefined ? dto.isActive : existing.isActive,
       },
       include: { round: { select: { roundNumber: true } } },
