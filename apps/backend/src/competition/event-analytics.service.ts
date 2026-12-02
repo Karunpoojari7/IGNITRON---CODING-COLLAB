@@ -3,6 +3,7 @@ import {
   NotFoundException,
   BadRequestException,
   ForbiddenException,
+  ServiceUnavailableException,
   Logger,
   OnModuleInit,
 } from '@nestjs/common';
@@ -628,7 +629,7 @@ export class EventAnalyticsService implements OnModuleInit {
     const question = await this.prisma.question.findUnique({
       where: { id: dto.questionId },
     });
-    if (!question || question.roundId !== round.id) {
+    if (!question || question.roundId !== round.id || !question.isActive) {
       throw new NotFoundException('Question not found in Round 3.');
     }
 
@@ -676,7 +677,7 @@ export class EventAnalyticsService implements OnModuleInit {
     const question = await this.prisma.question.findUnique({
       where: { id: dto.questionId },
     });
-    if (!question || question.roundId !== round.id) {
+    if (!question || question.roundId !== round.id || !question.isActive) {
       throw new NotFoundException('Question not found in Round 3.');
     }
 
@@ -720,12 +721,12 @@ export class EventAnalyticsService implements OnModuleInit {
 
   async executeSampleTest(teamUser: AuthTeamUser, questionId: string, sourceCode: string) {
     await this.arenaService.verifyActiveParticipantSession(teamUser);
-    await this.arenaService.assertRoundAccess(teamUser, 3, 'READ');
+    const { round } = await this.arenaService.assertRoundAccess(teamUser, 3, 'READ');
 
     const question = await this.prisma.question.findUnique({
       where: { id: questionId },
     });
-    if (!question) {
+    if (!question || question.roundId !== round.id || !question.isActive) {
       throw new NotFoundException('Question not found.');
     }
 
@@ -751,14 +752,12 @@ export class EventAnalyticsService implements OnModuleInit {
           128000, // 128 MB limit
         );
       } catch (err: any) {
-        execRes = {
-          status: { id: 13, description: 'Internal Error' },
-          stdout: null,
-          stderr: err?.message || 'Judge0 execution error',
-          compile_output: null,
-          time: null,
-          memory: null,
-        };
+        if (err instanceof ServiceUnavailableException || err instanceof BadRequestException) {
+          throw err;
+        }
+        throw new ServiceUnavailableException(
+          'Code execution service is temporarily unavailable. Please try again later.',
+        );
       }
 
       const norm = this.judge0Client.normalizeStatus(execRes.status);
@@ -824,7 +823,7 @@ export class EventAnalyticsService implements OnModuleInit {
     const question = await this.prisma.question.findUnique({
       where: { id: dto.questionId },
     });
-    if (!question || question.roundId !== round.id) {
+    if (!question || question.roundId !== round.id || !question.isActive) {
       throw new NotFoundException('Question not found in Round 3.');
     }
 
@@ -913,14 +912,12 @@ export class EventAnalyticsService implements OnModuleInit {
             128000,
           );
         } catch (err: any) {
-          execRes = {
-            status: { id: 13, description: 'Internal Error' },
-            stdout: null,
-            stderr: err?.message || 'Judge0 execution error',
-            compile_output: null,
-            time: null,
-            memory: null,
-          };
+          if (err instanceof ServiceUnavailableException || err instanceof BadRequestException) {
+            throw err;
+          }
+          throw new ServiceUnavailableException(
+            'Code execution service is temporarily unavailable. Please try again later.',
+          );
         }
 
         const norm = this.judge0Client.normalizeStatus(execRes.status);

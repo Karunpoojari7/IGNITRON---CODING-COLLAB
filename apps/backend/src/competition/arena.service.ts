@@ -843,7 +843,7 @@ export class ArenaService {
     }
 
     const question = await this.prisma.question.findFirst({
-      where: { id: dto.questionId, roundId: round.id },
+      where: { id: dto.questionId, roundId: round.id, isActive: true },
     });
 
     if (!question) {
@@ -1174,7 +1174,7 @@ export class ArenaService {
     const { round, progress } = await this.assertRoundAccess(teamUser, 2, 'READ');
 
     const question = await this.prisma.question.findFirst({
-      where: { id: dto.questionId, roundId: round.id },
+      where: { id: dto.questionId, roundId: round.id, isActive: true },
     });
 
     if (!question) {
