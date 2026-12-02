@@ -10,6 +10,7 @@ import {
   HttpCode,
   HttpStatus,
 } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
@@ -49,6 +50,7 @@ export class CodeExecutionController {
   @Post('run')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('TEAM')
+  @Throttle({ default: { limit: 60, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
   async runCode(@Body() dto: ExecuteCodeDto, @Req() req: any) {
     const teamUser = req.user as AuthTeamUser;
@@ -74,13 +76,20 @@ export class CodeExecutionController {
 
   /**
    * Development-only execution verification endpoint
-   * Strictly blocked when NODE_ENV === 'production'
+   * Disabled in production and requires explicit ADMIN authorization + ENABLE_DEV_EXECUTION=true
    */
   @Post('dev/run')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN')
   @HttpCode(HttpStatus.OK)
   async runDevCode(@Body() dto: ExecuteCodeDto, @Req() req: any) {
-    if (process.env.NODE_ENV === 'production') {
-      throw new NotFoundException('Development execution endpoint is disabled in production environments.');
+    if (
+      process.env.NODE_ENV !== 'development' ||
+      process.env.ENABLE_DEV_EXECUTION !== 'true'
+    ) {
+      throw new NotFoundException(
+        'Development execution endpoint is disabled in this environment.',
+      );
     }
 
     // Mock a fallback team user if unauthenticated for rapid developer debugging

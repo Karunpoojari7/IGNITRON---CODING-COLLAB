@@ -202,6 +202,7 @@ export class CodeExecutionService {
                 : 'RUNTIME_ERROR',
           judge0Token: result.token || null,
           isTestRun,
+          testCaseResults: { judge0Status: normalizedStatus } as any,
         },
       });
       submissionId = submission.id;
@@ -246,22 +247,34 @@ export class CodeExecutionService {
       throw new ForbiddenException('Access denied: You cannot view another team’s execution output.');
     }
 
-    const isSuccess = submission.submissionStatus === 'ACCEPTED';
-    const isCompilationError = submission.submissionStatus === 'COMPILATION_ERROR';
-    const isTimeLimitExceeded = submission.submissionStatus === 'TIME_LIMIT_EXCEEDED';
-    const isRuntimeError = submission.submissionStatus === 'RUNTIME_ERROR';
+    const storedStatus = (submission.testCaseResults as any)?.judge0Status;
+    const isSuccess = storedStatus ? Boolean(storedStatus.isSuccess) : submission.submissionStatus === 'ACCEPTED';
+    const isCompilationError = storedStatus
+      ? Boolean(storedStatus.isCompilationError)
+      : submission.submissionStatus === 'COMPILATION_ERROR';
+    const isTimeLimitExceeded = storedStatus
+      ? Boolean(storedStatus.isTimeLimitExceeded)
+      : submission.submissionStatus === 'TIME_LIMIT_EXCEEDED';
+    const isMemoryLimitExceeded = storedStatus
+      ? Boolean(storedStatus.isMemoryLimitExceeded)
+      : submission.submissionStatus === 'RUNTIME_ERROR' &&
+        submission.memoryUsage !== null &&
+        submission.memoryUsage >= EXECUTION_LIMITS.DEFAULT_MEMORY_LIMIT_KB;
+    const isRuntimeError = storedStatus
+      ? Boolean(storedStatus.isRuntimeError)
+      : submission.submissionStatus === 'RUNTIME_ERROR';
 
     return {
       submissionId: submission.id,
       token: submission.judge0Token || undefined,
       status: {
-        id: isSuccess ? 3 : isCompilationError ? 6 : isTimeLimitExceeded ? 5 : 11,
-        description: submission.submissionStatus,
+        id: storedStatus?.id ?? (isSuccess ? 3 : isCompilationError ? 6 : isTimeLimitExceeded ? 5 : isMemoryLimitExceeded ? 8 : 11),
+        description: storedStatus?.description ?? submission.submissionStatus,
         isSuccess,
         isCompilationError,
         isRuntimeError,
         isTimeLimitExceeded,
-        isMemoryLimitExceeded: false,
+        isMemoryLimitExceeded,
       },
       stdout: submission.stdout,
       stderr: submission.stderr,
