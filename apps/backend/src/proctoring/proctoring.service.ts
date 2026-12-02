@@ -153,10 +153,39 @@ export class ProctoringService {
       return;
     }
 
-    const team = await this.prisma.team.findUnique({
-      where: { id: teamUser.id },
-      select: { status: true },
-    });
+    const [team, session, lockedParticipantSession, round] = await Promise.all([
+      this.prisma.team.findUnique({
+        where: { id: teamUser.id },
+        select: { status: true },
+      }),
+      teamUser.sessionId
+        ? this.prisma.teamSession.findUnique({
+            where: { id: teamUser.sessionId },
+            select: {
+              status: true,
+              lockStatus: true,
+              lockReason: true,
+            },
+          })
+        : Promise.resolve(null),
+      teamUser.activeParticipant?.id
+        ? this.prisma.teamSession.findFirst({
+            where: {
+              teamId: teamUser.id,
+              participantId: teamUser.activeParticipant.id,
+              lockStatus: { in: ['LOCKED_PENDING_REVIEW', 'BLOCKED'] },
+            },
+            orderBy: { lockedAt: 'desc' },
+            select: { lockStatus: true, lockReason: true },
+          })
+        : Promise.resolve(null),
+      roundNumber
+        ? this.prisma.competitionRound.findUnique({
+            where: { roundNumber },
+            select: { id: true },
+          })
+        : Promise.resolve(null),
+    ]);
 
     if (team?.status === 'DISQUALIFIED') {
       throw new ForbiddenException({
@@ -167,46 +196,40 @@ export class ProctoringService {
       });
     }
 
-    if (teamUser.sessionId) {
-      const session = await this.prisma.teamSession.findUnique({
-        where: { id: teamUser.sessionId },
-        select: {
-          status: true,
-          lockStatus: true,
-          lockReason: true,
-        },
+    if (session && (session.lockStatus === 'LOCKED_PENDING_REVIEW' || session.lockStatus === 'BLOCKED')) {
+      throw new ForbiddenException({
+        code: 'PROCTORING_LOCKED',
+        lockStatus: session.lockStatus,
+        isDisqualified: false,
+        message:
+          session.lockReason ||
+          'Competition access temporarily locked pending administrator review.',
       });
-
-      if (session && (session.lockStatus === 'LOCKED_PENDING_REVIEW' || session.lockStatus === 'BLOCKED')) {
-        throw new ForbiddenException({
-          code: 'PROCTORING_LOCKED',
-          lockStatus: session.lockStatus,
-          isDisqualified: false,
-          message:
-            session.lockReason ||
-            'Competition access temporarily locked pending administrator review.',
-        });
-      }
     }
 
-    if (roundNumber) {
-      const round = await this.prisma.competitionRound.findUnique({
-        where: { roundNumber },
-        select: { id: true },
+    if (lockedParticipantSession) {
+      throw new ForbiddenException({
+        code: 'PROCTORING_LOCKED',
+        lockStatus: lockedParticipantSession.lockStatus,
+        isDisqualified: false,
+        message:
+          lockedParticipantSession.lockReason ||
+          'Competition access temporarily locked pending administrator review.',
       });
-      if (round) {
-        const progress = await this.prisma.teamRoundProgress.findUnique({
-          where: { teamId_roundId: { teamId: teamUser.id, roundId: round.id } },
-          select: { participationStatus: true },
+    }
+
+    if (round) {
+      const progress = await this.prisma.teamRoundProgress.findUnique({
+        where: { teamId_roundId: { teamId: teamUser.id, roundId: round.id } },
+        select: { participationStatus: true },
+      });
+      if (progress?.participationStatus === 'DISQUALIFIED') {
+        throw new ForbiddenException({
+          code: 'PROCTORING_LOCKED',
+          lockStatus: 'BLOCKED',
+          isDisqualified: true,
+          message: `Your team has been disqualified from Round ${roundNumber}.`,
         });
-        if (progress?.participationStatus === 'DISQUALIFIED') {
-          throw new ForbiddenException({
-            code: 'PROCTORING_LOCKED',
-            lockStatus: 'BLOCKED',
-            isDisqualified: true,
-            message: `Your team has been disqualified from Round ${roundNumber}.`,
-          });
-        }
       }
     }
   }
@@ -351,45 +374,7 @@ export class ProctoringService {
       };
     }
 
-    // 3. Idempotency & rapid-burst deduplication (suppress duplicate events from one physical tab switch)
-    if (dto.idempotencyKey) {
-      const existing = await this.prisma.proctoringIncident.findUnique({
-        where: { idempotencyKey: dto.idempotencyKey },
-      });
-      if (existing) {
-        return {
-          recorded: false,
-          duplicate: true,
-          lockStatus: currentLockStatus,
-          warningCount: session?.warningCount || 0,
-          incidentCount: 0,
-          message: 'Duplicate monitoring event suppressed.',
-        };
-      }
-    }
-
-    const recentDuplicate = await this.prisma.proctoringIncident.findFirst({
-      where: {
-        teamId: teamUser.id,
-        participantId,
-        roundNumber,
-        eventType: dto.eventType,
-        createdAt: { gte: new Date(now.getTime() - 2000) },
-      },
-      select: { id: true },
-    });
-    if (recentDuplicate) {
-      return {
-        recorded: false,
-        duplicate: true,
-        lockStatus: currentLockStatus,
-        warningCount: session?.warningCount || 0,
-        incidentCount: 0,
-        message: 'Rapid duplicate monitoring event suppressed.',
-      };
-    }
-
-    // 4. Confidence classification
+    // 3-6. Atomic deduplication, incident persistence, and session lock update
     const isPrimaryHiddenSignal =
       dto.eventType === 'TAB_SWITCH' || dto.eventType === 'PAGE_HIDDEN';
     const isBlurSignal = dto.eventType === 'WINDOW_BLUR';
@@ -399,59 +384,140 @@ export class ProctoringService {
       ? 'LOW'
       : 'INFO';
 
-    let newLockStatus: ProctoringLockStatus = currentLockStatus;
-    let newWarningCount = session?.warningCount || 0;
-    let lockReason = session?.lockReason || null;
+    const dedupEventTypes = isPrimaryHiddenSignal
+      ? ['TAB_SWITCH', 'PAGE_HIDDEN']
+      : [dto.eventType];
 
-    if (isPrimaryHiddenSignal && currentLockStatus === 'ACTIVE') {
-      newWarningCount += 1;
-
-      if (policy.strictModeEnabled && newWarningCount >= policy.maxWarningsBeforeLock) {
-        newLockStatus = 'LOCKED_PENDING_REVIEW';
-        lockReason = `Confirmed ${dto.eventType} detected during Round ${roundNumber} under strict proctoring policy.`;
-      } else if (newWarningCount >= policy.autoRevokeThreshold) {
-        newLockStatus = 'LOCKED_PENDING_REVIEW';
-        lockReason = `Maximum focus warning threshold (${newWarningCount}/${policy.autoRevokeThreshold}) reached in Round ${roundNumber}.`;
+    const txResult = await this.prisma.$transaction(async (tx) => {
+      if (teamUser.sessionId) {
+        await tx.$queryRaw`SELECT id FROM team_sessions WHERE id = ${teamUser.sessionId} FOR UPDATE`;
       }
-    }
 
-    // 5. Persist incident record
-    const incident = await this.prisma.proctoringIncident.create({
-      data: {
-        teamId: teamUser.id,
-        participantId,
-        sessionId: teamUser.sessionId || null,
-        roundNumber,
-        questionId: dto.questionId || null,
-        arenaType: dto.arenaType || null,
-        eventType: dto.eventType,
-        confidence,
-        idempotencyKey: dto.idempotencyKey || null,
-        lockStatusAtEvent: newLockStatus,
-        reviewStatus: newLockStatus === 'LOCKED_PENDING_REVIEW' ? 'PENDING' : 'WARNED',
-        details: {
-          details: dto.details || null,
-          participantName: teamUser.activeParticipant?.fullName,
-          teamName: teamUser.teamName,
-          teamCode: teamUser.teamCode,
+      const lockedSession = teamUser.sessionId
+        ? await tx.teamSession.findUnique({
+            where: { id: teamUser.sessionId },
+            select: {
+              id: true,
+              lockStatus: true,
+              warningCount: true,
+              lockReason: true,
+            },
+          })
+        : null;
+
+      const txCurrentLockStatus = (lockedSession?.lockStatus as ProctoringLockStatus) || currentLockStatus;
+      const txWarningCount = lockedSession?.warningCount ?? (session?.warningCount || 0);
+
+      if (dto.idempotencyKey) {
+        const existing = await tx.proctoringIncident.findUnique({
+          where: { idempotencyKey: dto.idempotencyKey },
+        });
+        if (existing) {
+          return {
+            suppressed: true as const,
+            response: {
+              recorded: false,
+              duplicate: true,
+              lockStatus: txCurrentLockStatus,
+              warningCount: txWarningCount,
+              incidentCount: 0,
+              message: 'Duplicate monitoring event suppressed.',
+            },
+          };
+        }
+      }
+
+      const recentDuplicate = await tx.proctoringIncident.findFirst({
+        where: {
+          teamId: teamUser.id,
+          participantId,
+          roundNumber,
+          eventType: { in: dedupEventTypes },
+          createdAt: { gte: new Date(now.getTime() - 2000) },
         },
-      },
-    });
+        select: { id: true },
+      });
+      if (recentDuplicate) {
+        return {
+          suppressed: true as const,
+          response: {
+            recorded: false,
+            duplicate: true,
+            lockStatus: txCurrentLockStatus,
+            warningCount: txWarningCount,
+            incidentCount: 0,
+            message: 'Rapid duplicate monitoring event suppressed.',
+          },
+        };
+      }
 
-    // 6. Update session lock state if changed or warning count incremented
-    if (session && (newLockStatus !== currentLockStatus || newWarningCount !== session.warningCount)) {
-      await this.prisma.teamSession.update({
-        where: { id: session.id },
+      let txNewLockStatus: ProctoringLockStatus = txCurrentLockStatus;
+      let txNewWarningCount = txWarningCount;
+      let txLockReason = lockedSession?.lockReason || session?.lockReason || null;
+
+      if (isPrimaryHiddenSignal && txCurrentLockStatus === 'ACTIVE') {
+        txNewWarningCount += 1;
+
+        if (policy.strictModeEnabled && txNewWarningCount >= policy.maxWarningsBeforeLock) {
+          txNewLockStatus = 'LOCKED_PENDING_REVIEW';
+          txLockReason = `Confirmed ${dto.eventType} detected during Round ${roundNumber} under strict proctoring policy.`;
+        } else if (txNewWarningCount >= policy.autoRevokeThreshold) {
+          txNewLockStatus = 'LOCKED_PENDING_REVIEW';
+          txLockReason = `Maximum focus warning threshold (${txNewWarningCount}/${policy.autoRevokeThreshold}) reached in Round ${roundNumber}.`;
+        }
+      }
+
+      const createdIncident = await tx.proctoringIncident.create({
         data: {
-          lockStatus: newLockStatus,
-          warningCount: newWarningCount,
-          lastIncidentId: incident.id,
-          ...(newLockStatus !== currentLockStatus
-            ? { lockedAt: now, lockReason }
-            : {}),
+          teamId: teamUser.id,
+          participantId,
+          sessionId: teamUser.sessionId || null,
+          roundNumber,
+          questionId: dto.questionId || null,
+          arenaType: dto.arenaType || null,
+          eventType: dto.eventType,
+          confidence,
+          idempotencyKey: dto.idempotencyKey || null,
+          lockStatusAtEvent: txNewLockStatus,
+          reviewStatus: txNewLockStatus === 'LOCKED_PENDING_REVIEW' ? 'PENDING' : 'WARNED',
+          details: {
+            details: dto.details || null,
+            participantName: teamUser.activeParticipant?.fullName,
+            teamName: teamUser.teamName,
+            teamCode: teamUser.teamCode,
+          },
         },
       });
+
+      if (lockedSession && (txNewLockStatus !== txCurrentLockStatus || txNewWarningCount !== txWarningCount)) {
+        await tx.teamSession.update({
+          where: { id: lockedSession.id },
+          data: {
+            lockStatus: txNewLockStatus,
+            warningCount: txNewWarningCount,
+            lastIncidentId: createdIncident.id,
+            ...(txNewLockStatus !== txCurrentLockStatus
+              ? { lockedAt: now, lockReason: txLockReason }
+              : {}),
+          },
+        });
+      }
+
+      return {
+        suppressed: false as const,
+        incident: createdIncident,
+        currentLockStatus: txCurrentLockStatus,
+        newLockStatus: txNewLockStatus,
+        newWarningCount: txNewWarningCount,
+        lockReason: txLockReason,
+      };
+    });
+
+    if (txResult.suppressed) {
+      return txResult.response;
     }
+
+    const { incident, newLockStatus, newWarningCount, lockReason } = txResult;
 
     // 7. Record activity log for primary or lock-triggering incidents
     if (isPrimaryHiddenSignal || newLockStatus !== currentLockStatus) {
@@ -729,7 +795,7 @@ export class ProctoringService {
       newReviewStatus = 'UNLOCKED';
       if (dto.participantId) {
         await this.prisma.teamSession.updateMany({
-          where: { teamId: dto.teamId, participantId: dto.participantId, status: 'ACTIVE' },
+          where: { teamId: dto.teamId, participantId: dto.participantId },
           data: {
             lockStatus: 'ACTIVE',
             lockReason: null,
