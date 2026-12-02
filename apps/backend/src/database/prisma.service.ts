@@ -33,14 +33,14 @@ export class PrismaService
       await this.$connect();
       this.isConnected = true;
       this.logger.log('Database connection established successfully.');
-      await this.ensureSchemaCompatibility();
     } catch (error) {
       this.isConnected = false;
       const message =
         error instanceof Error ? error.message : 'Database unreachable';
-      this.logger.warn(
-        `Database connection warning: ${message}. Operating in degraded mode until reachable.`,
-      );
+      this.logger.error(`Database connection failed: ${message}`);
+      if (process.env.NODE_ENV === 'production') {
+        throw error;
+      }
     }
   }
 
@@ -318,18 +318,21 @@ export class PrismaService
    * Enforces a 2.5s timeout and catches errors cleanly without throwing.
    */
   async ping(): Promise<boolean> {
+    let timer: NodeJS.Timeout | undefined;
     try {
       await Promise.race([
         this.$queryRaw`SELECT 1`,
-        new Promise((_, reject) =>
-          setTimeout(() => reject(new Error('Query timeout')), 2500),
-        ),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Query timeout')), 2500);
+        }),
       ]);
       this.isConnected = true;
       return true;
     } catch {
       this.isConnected = false;
       return false;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 
