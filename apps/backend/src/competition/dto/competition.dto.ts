@@ -96,3 +96,33 @@ export class BackendPublishLeaderboardDto {
   isPublished!: boolean;
 }
 
+export class AnnounceRoundDto {
+  @IsInt()
+  @Min(1)
+  @Max(3)
+  roundNumber!: number;
+}
+
+export class StartCountdownDto {
+  @IsInt()
+  @Min(1)
+  @Max(3)
+  roundNumber!: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(3)
+  @Max(60)
+  durationSeconds?: number;
+}
+
+export class DeclareWinnerDto {
+  @IsString()
+  @IsNotEmpty()
+  teamId!: string;
+
+  @IsOptional()
+  @IsString()
+  notes?: string;
+}
+
