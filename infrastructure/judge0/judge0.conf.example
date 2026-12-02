@@ -5,7 +5,13 @@
 SERVER_PORT=2358
 ENABLE_WAIT_RESULT=true
 ENABLE_COMPILER_OPTIONS=true
-ALLOWED_LANGUAGES_NUMBERS=54,62,71,63
+ALLOWED_LANGUAGES_NUMBERS=50,54,62,71
+
+# Sandbox Network Isolation & API Authentication
+ENABLE_NETWORK=false
+ALLOW_ENABLE_NETWORK=false
+AUTHN_HEADER=X-Auth-Token
+AUTHN_TOKEN=replace-with-a-secure-judge0-auth-token
 
 # Resource and Sandbox Execution Limits
 CPU_TIME_LIMIT=2.0
