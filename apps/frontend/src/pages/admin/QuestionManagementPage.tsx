@@ -56,7 +56,7 @@ export const QuestionManagementPage: React.FC = () => {
   const fetchQuestions = async () => {
     setLoading(true);
     try {
-      const data = await questionAndArenaService.listAdminQuestions(activeRound);
+      const data = await questionAndArenaService.listAdminQuestions(activeRound, undefined, true);
       setQuestions(data);
     } catch (err: any) {
       setFeedback({ type: 'error', message: err?.message || 'Failed to load questions.' });
@@ -365,17 +365,20 @@ export const QuestionManagementPage: React.FC = () => {
                           #{q.orderNumber}
                         </span>
 
+                        {(activeRound === 2 || !q.isActive) && (
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-bold uppercase border ${
+                              q.isActive
+                                ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                : 'bg-amber-100 text-amber-800 border-amber-300'
+                            }`}
+                          >
+                            {q.isActive ? '● PUBLISHED' : '○ DRAFT'}
+                          </span>
+                        )}
+
                         {activeRound === 2 && (
                           <>
-                            <span
-                              className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-bold uppercase border ${
-                                q.isActive
-                                  ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                                  : 'bg-amber-100 text-amber-800 border-amber-300'
-                              }`}
-                            >
-                              {q.isActive ? '● PUBLISHED' : '○ DRAFT'}
-                            </span>
                             <span
                               className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-bold uppercase ${
                                 (q.rubric?.difficulty || 'MEDIUM') === 'EASY'

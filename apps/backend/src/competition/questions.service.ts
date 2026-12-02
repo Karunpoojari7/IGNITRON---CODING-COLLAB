@@ -1065,45 +1065,26 @@ export class QuestionsService implements OnModuleInit {
   }
 
   /**
-   * Non-destructively synchronizes Round 2 to the official Student Result Analyzer mission.
-   * Archives any superseded Round 2 mission (e.g. Token Bucket Rate Limiter) by setting
-   * isActive: false and shifting orderNumber (+100) while preserving all historical data.
+   * Non-destructively synchronizes only the official Student Result Analyzer mission.
+   * Custom Round 2 questions (e.g., Campus Event Budget Analyzer) are never deactivated,
+   * reordered, or modified on startup.
    */
   async syncOfficialRound2Question() {
     const r2 = await this.prisma.competitionRound.findFirst({ where: { roundNumber: 2 } });
     if (!r2) return;
-
-    const legacyR2Questions = await this.prisma.question.findMany({
-      where: {
-        roundId: r2.id,
-        title: { not: OFFICIAL_ROUND2_TITLE },
-      },
-      select: { id: true, orderNumber: true, isActive: true },
-    });
-
-    for (const legacy of legacyR2Questions) {
-      if (legacy.isActive || legacy.orderNumber < 100) {
-        let nextOrder = legacy.orderNumber < 100 ? legacy.orderNumber + 100 : legacy.orderNumber;
-        while (
-          await this.prisma.question.findFirst({
-            where: { roundId: r2.id, orderNumber: nextOrder, id: { not: legacy.id } },
-            select: { id: true },
-          })
-        ) {
-          nextOrder += 100;
-        }
-        await this.prisma.question.update({
-          where: { id: legacy.id },
-          data: { isActive: false, orderNumber: nextOrder },
-        });
-      }
-    }
 
     const existingOfficial = await this.prisma.question.findFirst({
       where: { roundId: r2.id, title: OFFICIAL_ROUND2_TITLE },
     });
 
     if (!existingOfficial) {
+      const existingRound2Count = await this.prisma.question.count({
+        where: { roundId: r2.id },
+      });
+      if (existingRound2Count > 0) {
+        return;
+      }
+
       await this.prisma.question.create({
         data: {
           roundId: r2.id,
@@ -1136,7 +1117,6 @@ export class QuestionsService implements OnModuleInit {
       const existingRubric = (existingOfficial.rubric as Record<string, any>) || {};
       const existingSamples = Array.isArray(existingOfficial.sampleTestCases) ? existingOfficial.sampleTestCases : [];
       const needsUpdate =
-        !existingOfficial.isActive ||
         existingSamples.length !== OFFICIAL_ROUND2_SAMPLE_TESTS.length ||
         !existingRubric.referenceSolutions;
 
@@ -1144,8 +1124,6 @@ export class QuestionsService implements OnModuleInit {
         await this.prisma.question.update({
           where: { id: existingOfficial.id },
           data: {
-            isActive: true,
-            orderNumber: 1,
             description: OFFICIAL_ROUND2_DESCRIPTION,
             starterCode: OFFICIAL_ROUND2_LANGUAGE_STARTERS.c,
             rubric: {
