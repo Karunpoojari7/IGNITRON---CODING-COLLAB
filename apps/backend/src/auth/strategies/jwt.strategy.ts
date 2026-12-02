@@ -12,9 +12,13 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     configService: ConfigService,
     private readonly prisma: PrismaService,
   ) {
-    const jwtSecret =
-      configService.get<string>('app.auth.jwtSecret') ||
-      'ignitron-2k26-secret-development-key-change-in-production';
+    const nodeEnv = configService.get<string>('app.nodeEnv') || process.env.NODE_ENV;
+    const jwtSecret = configService.get<string>('app.auth.jwtSecret');
+    if (!jwtSecret || (nodeEnv === 'production' && jwtSecret.trim().length < 32)) {
+      throw new Error(
+        'FATAL: JWT_SECRET must be explicitly configured (>= 32 chars in production).',
+      );
+    }
 
     super({
       jwtFromRequest: ExtractJwt.fromExtractors([

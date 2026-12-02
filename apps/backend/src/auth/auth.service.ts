@@ -4,6 +4,8 @@ import {
   ConflictException,
   NotFoundException,
   BadRequestException,
+  HttpException,
+  HttpStatus,
   Logger,
   OnModuleInit,
 } from '@nestjs/common';
@@ -30,6 +32,10 @@ import { RegisterTeamDto } from './dto/auth.dto';
 @Injectable()
 export class AuthService implements OnModuleInit {
   private readonly logger = new Logger(AuthService.name);
+  private readonly failedTeamLogins = new Map<string, { timestamps: number[]; blockedUntil: number }>();
+  private readonly teamFailureWindowMs = Number(process.env.TEAM_LOGIN_FAILURE_WINDOW_MS || 60000);
+  private readonly teamMaxFailuresPerWindow = Number(process.env.TEAM_LOGIN_MAX_FAILURES || 20);
+  private readonly teamCooldownMs = Number(process.env.TEAM_LOGIN_COOLDOWN_MS || 60000);
 
   constructor(
     private readonly prisma: PrismaService,
@@ -48,15 +54,18 @@ export class AuthService implements OnModuleInit {
     try {
       const adminCount = await this.prisma.adminAccount.count();
       if (adminCount === 0) {
-        const email =
-          this.configService.get<string>('app.auth.adminEmail') ||
-          'admin@ignitron.local';
-        const rawPassword =
-          this.configService.get<string>('app.auth.adminPassword') ||
-          'Ignitron@Admin2026';
+        const email = this.configService.get<string>('app.auth.adminEmail')?.trim();
+        const rawPassword = this.configService.get<string>('app.auth.adminPassword');
         const fullName =
           this.configService.get<string>('app.auth.adminFullName') ||
           'IGNITRON System Administrator';
+
+        if (!email || !rawPassword) {
+          this.logger.warn(
+            'No administrator accounts exist and ADMIN_EMAIL/ADMIN_PASSWORD are not configured; skipping automatic admin bootstrap.',
+          );
+          return;
+        }
 
         const saltRounds = 10;
         const passwordHash = await bcrypt.hash(rawPassword, saltRounds);
@@ -71,7 +80,7 @@ export class AuthService implements OnModuleInit {
           },
         });
 
-        this.logger.log(`Default administrator bootstrap created: ${email}`);
+        this.logger.log(`Initial administrator bootstrap created: ${email}`);
       }
     } catch (error) {
       this.logger.error('Failed to bootstrap default administrator account', error);
@@ -288,8 +297,6 @@ export class AuthService implements OnModuleInit {
           select: {
             id: true,
             fullName: true,
-            email: true,
-            studentId: true,
           },
         },
       },
@@ -311,6 +318,27 @@ export class AuthService implements OnModuleInit {
     };
   }
 
+  private recordTeamLoginFailure(teamCode: string, nowMs: number): void {
+    if (this.failedTeamLogins.size > 5000) {
+      for (const [key, entry] of this.failedTeamLogins.entries()) {
+        if (entry.blockedUntil <= nowMs && entry.timestamps.every((t) => nowMs - t > this.teamFailureWindowMs)) {
+          this.failedTeamLogins.delete(key);
+        }
+      }
+    }
+
+    const existing = this.failedTeamLogins.get(teamCode) || { timestamps: [], blockedUntil: 0 };
+    const recent = existing.timestamps.filter((t) => nowMs - t <= this.teamFailureWindowMs);
+    recent.push(nowMs);
+
+    const blockedUntil =
+      recent.length >= this.teamMaxFailuresPerWindow
+        ? nowMs + this.teamCooldownMs
+        : existing.blockedUntil;
+
+    this.failedTeamLogins.set(teamCode, { timestamps: recent, blockedUntil });
+  }
+
   /**
    * Authenticate Team & Participant with STRICT single-session concurrency enforcement
    */
@@ -326,6 +354,14 @@ export class AuthService implements OnModuleInit {
       );
     }
     const formattedCode = trimmed.toUpperCase();
+    const nowMs = Date.now();
+    const failureEntry = this.failedTeamLogins.get(formattedCode);
+    if (failureEntry && failureEntry.blockedUntil > nowMs) {
+      throw new HttpException(
+        'Too many failed login attempts. Please wait a moment before trying again.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
 
     const team = await this.prisma.team.findUnique({
       where: { teamCode: formattedCode },
@@ -337,6 +373,7 @@ export class AuthService implements OnModuleInit {
     });
 
     if (!team) {
+      this.recordTeamLoginFailure(formattedCode, nowMs);
       throw new UnauthorizedException('Invalid team code or password');
     }
 
@@ -346,8 +383,11 @@ export class AuthService implements OnModuleInit {
 
     const isPasswordValid = await bcrypt.compare(dto.password, team.passwordHash);
     if (!isPasswordValid) {
+      this.recordTeamLoginFailure(formattedCode, nowMs);
       throw new UnauthorizedException('Invalid team code or password');
     }
+
+    this.failedTeamLogins.delete(formattedCode);
 
     const selectedParticipant = team.participants.find(
       (p) => p.id === dto.participantId,
@@ -358,73 +398,98 @@ export class AuthService implements OnModuleInit {
     }
 
     // =========================================================================
-    // STRICT SINGLE-SESSION CONCURRENCY ENFORCEMENT
+    // STRICT ATOMIC SINGLE-SESSION CONCURRENCY & LOCK PERSISTENCE ENFORCEMENT
     // =========================================================================
-    const activeSession = await this.prisma.teamSession.findFirst({
-      where: {
-        teamId: team.id,
-        status: 'ACTIVE',
-      },
-      include: {
-        participant: true,
-      },
-      orderBy: {
-        lastActivityAt: 'desc',
-      },
-    });
-
     const now = new Date();
     const timeoutMs = SESSION_CONFIG.SESSION_TIMEOUT_MINUTES * 60 * 1000;
 
-    if (activeSession) {
-      const timeSinceLastActivity = now.getTime() - activeSession.lastActivityAt.getTime();
+    const newSession = await this.prisma.$transaction(async (tx) => {
+      // Acquire InnoDB exclusive row lock on the team row to serialize concurrent logins
+      await tx.$queryRaw`SELECT id FROM teams WHERE id = ${team.id} FOR UPDATE`;
 
-      if (timeSinceLastActivity > timeoutMs) {
-        // Expire inactive session
-        await this.prisma.teamSession.update({
-          where: { id: activeSession.id },
-          data: {
-            status: 'EXPIRED',
-            terminationReason: 'TIMEOUT',
-            logoutAt: now,
-          },
-        });
-      } else if (activeSession.participantId !== selectedParticipant.id) {
-        // ANOTHER PARTICIPANT IS CURRENTLY LOGGED IN -> 409 CONFLICT
-        const activeName = activeSession.participant.fullName;
-        throw new ConflictException(
-          `Cannot log in: Participant "${activeName}" currently holds the active session for team ${team.teamName}. Only ONE active participant session is permitted at any moment.`,
-        );
-      } else {
-        // Same participant reconnecting or logging in from another tab/browser -> Displace old session cleanly
-        await this.prisma.teamSession.update({
-          where: { id: activeSession.id },
-          data: {
-            status: 'ENDED',
-            terminationReason: 'DISPLACED',
-            logoutAt: now,
-          },
-        });
+      const activeSession = await tx.teamSession.findFirst({
+        where: {
+          teamId: team.id,
+          status: 'ACTIVE',
+        },
+        include: {
+          participant: true,
+        },
+        orderBy: {
+          lastActivityAt: 'desc',
+        },
+      });
+
+      if (activeSession) {
+        const timeSinceLastActivity = now.getTime() - activeSession.lastActivityAt.getTime();
+
+        if (timeSinceLastActivity > timeoutMs) {
+          await tx.teamSession.update({
+            where: { id: activeSession.id },
+            data: {
+              status: 'EXPIRED',
+              terminationReason: 'TIMEOUT',
+              logoutAt: now,
+            },
+          });
+        } else if (activeSession.participantId !== selectedParticipant.id) {
+          const activeName = activeSession.participant.fullName;
+          throw new ConflictException(
+            `Cannot log in: Participant "${activeName}" currently holds the active session for team ${team.teamName}. Only ONE active participant session is permitted at any moment.`,
+          );
+        } else {
+          await tx.teamSession.update({
+            where: { id: activeSession.id },
+            data: {
+              status: 'ENDED',
+              terminationReason: 'DISPLACED',
+              logoutAt: now,
+            },
+          });
+        }
       }
-    }
 
-    // Create fresh active session
-    const newSession = await this.prisma.teamSession.create({
-      data: {
-        teamId: team.id,
-        participantId: selectedParticipant.id,
-        status: 'ACTIVE',
-        ipAddress: ipAddress || null,
-        userAgent: userAgent || null,
-        loginAt: now,
-        lastActivityAt: now,
-      },
-    });
+      // Preserve any active proctoring lock or accumulated warnings across re-login
+      const priorSession = await tx.teamSession.findFirst({
+        where: {
+          teamId: team.id,
+          participantId: selectedParticipant.id,
+        },
+        orderBy: { createdAt: 'desc' },
+        select: {
+          lockStatus: true,
+          lockReason: true,
+          lockedAt: true,
+          warningCount: true,
+        },
+      });
 
-    // Update team last login
-    await this.prisma.team.update({
-      where: { id: team.id },
-      data: { lastLoginAt: now },
+      const isPriorLocked =
+        priorSession?.lockStatus === 'LOCKED_PENDING_REVIEW' ||
+        priorSession?.lockStatus === 'BLOCKED';
+
+      const created = await tx.teamSession.create({
+        data: {
+          teamId: team.id,
+          participantId: selectedParticipant.id,
+          status: 'ACTIVE',
+          ipAddress: ipAddress || null,
+          userAgent: userAgent || null,
+          loginAt: now,
+          lastActivityAt: now,
+          lockStatus: isPriorLocked ? priorSession.lockStatus : 'ACTIVE',
+          lockReason: isPriorLocked ? priorSession.lockReason : null,
+          lockedAt: isPriorLocked ? priorSession.lockedAt : null,
+          warningCount: priorSession?.warningCount ?? 0,
+        },
+      });
+
+      await tx.team.update({
+        where: { id: team.id },
+        data: { lastLoginAt: now },
+      });
+
+      return created;
     });
 
     // Record activity log
