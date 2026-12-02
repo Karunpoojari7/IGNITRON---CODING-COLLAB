@@ -32,14 +32,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
       const currentUser = await authService.getMe();
       setUser(currentUser);
     } catch (err: any) {
-      if (err?.status === 401 || err?.status === 403 || isLoading) {
+      if (err?.status === 401 || err?.status === 403) {
         clearAuthToken();
         setUser(null);
       }
     } finally {
       setIsLoading(false);
     }
-  }, [isLoading]);
+  }, []);
 
   useEffect(() => {
     refreshUser();
