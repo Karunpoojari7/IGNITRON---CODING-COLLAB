@@ -20,13 +20,22 @@ export default (): { app: AppConfig } => {
   const apiPrefix = process.env.API_PREFIX || 'api';
   const databaseUrl = process.env.DATABASE_URL;
 
+  const jwtSecret = (process.env.JWT_SECRET || '').trim();
+  if (nodeEnv === 'production' && jwtSecret.length < 32) {
+    throw new Error(
+      'FATAL: JWT_SECRET must be explicitly configured with at least 32 characters in production.',
+    );
+  }
+
   const auth: AuthConfig = {
     jwtSecret:
-      process.env.JWT_SECRET ||
-      'ignitron-2k26-secret-development-key-change-in-production',
+      jwtSecret ||
+      (nodeEnv === 'production'
+        ? ''
+        : 'ignitron-2k26-secret-development-key-change-in-production'),
     jwtExpiresIn: process.env.JWT_EXPIRES_IN || '24h',
-    adminEmail: process.env.ADMIN_EMAIL || 'admin@ignitron.local',
-    adminPassword: process.env.ADMIN_PASSWORD || 'Ignitron@Admin2026',
+    adminEmail: process.env.ADMIN_EMAIL || (nodeEnv === 'production' ? '' : 'admin@ignitron.local'),
+    adminPassword: process.env.ADMIN_PASSWORD || '',
     adminFullName:
       process.env.ADMIN_FULL_NAME || 'IGNITRON System Administrator',
   };

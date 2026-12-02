@@ -202,7 +202,7 @@ export interface ChangePasswordDto {
 export interface TeamParticipantOption {
   id: string;
   fullName: string;
-  email: string;
+  email?: string;
   studentId?: string | null;
 }
 
@@ -1107,6 +1107,8 @@ export interface BugHuntArenaStateDto {
   description: string;
   faultyCode: string;
   language: string;
+  lockedLanguage?: BugHuntLanguageCode | null;
+  isLanguageLocked?: boolean;
   supportedLanguages?: BugHuntLanguageCode[];
   languageStarterCodes?: Partial<Record<BugHuntLanguageCode, string>>;
   languagePlantedBugs?: Partial<Record<BugHuntLanguageCode, Array<Pick<BugHuntPlantedBug, 'key' | 'name' | 'description' | 'lineNumber' | 'expression' | 'startOffset' | 'endOffset' | 'marks'>>>>;
@@ -1216,6 +1218,10 @@ export interface AdminSubmissionDetailDto {
   starterCode?: string | null;
   caseNumber?: number | null;
   language: string;
+  lockedLanguage?: string | null;
+  submittedLanguage?: string | null;
+  supportedLanguages?: string[];
+  languageDrafts?: Record<string, string>;
   sourceCode: string;
   stdout?: string | null;
   stderr?: string | null;
