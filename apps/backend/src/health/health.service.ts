@@ -1,12 +1,16 @@
 import { Injectable } from '@nestjs/common';
 import { HealthResponse, ReadinessResponse, APPLICATION_METADATA } from '@ignitron/shared';
 import { PrismaService } from '../database/prisma.service';
+import { Judge0ClientService } from '../code-execution/judge0-client.service';
 
 @Injectable()
 export class HealthService {
   private readonly startupTime = Date.now();
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly judge0Client: Judge0ClientService,
+  ) {}
 
   getHealth(): HealthResponse {
     return {
@@ -36,6 +40,48 @@ export class HealthService {
     return {
       isReady: isDbConnected,
       response,
+    };
+  }
+
+  /**
+   * Administrator-only detailed system health (never exposes secrets, URLs, or stack traces)
+   */
+  async getSystemDetails() {
+    const [isDbConnected, judge0Health, activeSessions] = await Promise.all([
+      this.prisma.ping(),
+      this.judge0Client.getHealth(),
+      this.prisma.teamSession.count({ where: { status: 'ACTIVE' } }).catch(() => null),
+    ]);
+
+    const mem = process.memoryUsage();
+    const queue = this.judge0Client.getQueueMetrics();
+    const isJudge0Healthy = judge0Health.status === 'healthy';
+
+    const overallStatus = !isDbConnected
+      ? 'unhealthy'
+      : !isJudge0Healthy
+      ? 'degraded'
+      : 'healthy';
+
+    return {
+      status: overallStatus,
+      timestamp: new Date().toISOString(),
+      uptimeSeconds: Math.floor((Date.now() - this.startupTime) / 1000),
+      database: {
+        connected: isDbConnected,
+      },
+      judge0: {
+        status: judge0Health.status,
+        queue,
+      },
+      sessions: {
+        activeTeamTerminals: activeSessions,
+      },
+      process: {
+        memoryRssMb: Math.round(mem.rss / (1024 * 1024)),
+        heapUsedMb: Math.round(mem.heapUsed / (1024 * 1024)),
+        heapTotalMb: Math.round(mem.heapTotal / (1024 * 1024)),
+      },
     };
   }
 }
