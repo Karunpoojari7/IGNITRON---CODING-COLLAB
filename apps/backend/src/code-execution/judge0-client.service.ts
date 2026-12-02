@@ -32,7 +32,7 @@ export class Judge0ClientService {
       ''
     ).trim();
 
-    this.judge0Url = configuredUrl || (isProd ? '' : 'http://localhost:2358');
+    this.judge0Url = (configuredUrl || (isProd ? '' : 'http://localhost:2358')).replace(/\/+$/, '');
     this.judge0AuthToken = (
       this.configService.get<string>('JUDGE0_AUTH_TOKEN') ||
       process.env.JUDGE0_AUTH_TOKEN ||
@@ -74,6 +74,9 @@ export class Judge0ClientService {
     }
     if (this.judge0ApiKey) {
       headers['X-RapidAPI-Key'] = this.judge0ApiKey;
+      if (this.judge0Url.includes('rapidapi.com')) {
+        headers['X-RapidAPI-Host'] = 'judge0-ce.p.rapidapi.com';
+      }
     }
     return headers;
   }
