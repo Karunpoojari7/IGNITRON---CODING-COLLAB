@@ -17,26 +17,29 @@ export class AllExceptionsFilter implements ExceptionFilter {
     const response = ctx.getResponse<Response>();
     const request = ctx.getRequest<Request>();
 
-    const status =
-      exception instanceof HttpException
-        ? exception.getStatus()
-        : HttpStatus.INTERNAL_SERVER_ERROR;
+    const isHttpException = exception instanceof HttpException;
+    const status = isHttpException
+      ? exception.getStatus()
+      : HttpStatus.INTERNAL_SERVER_ERROR;
 
-    const message =
-      exception instanceof HttpException
-        ? exception.getResponse()
-        : (exception as Error)?.message || 'Internal server error';
+    const clientMessage = isHttpException
+      ? exception.getResponse()
+      : 'An unexpected internal server error occurred.';
+
+    const internalErrorMessage = isHttpException
+      ? JSON.stringify(clientMessage)
+      : (exception as Error)?.message || 'Internal server error';
 
     const errorPayload = {
       statusCode: status,
       timestamp: new Date().toISOString(),
       path: request.url,
       method: request.method,
-      error: typeof message === 'object' ? message : { message },
+      error: typeof clientMessage === 'object' ? clientMessage : { message: clientMessage },
     };
 
     this.logger.error(
-      `HTTP ${status} on ${request.method} ${request.url} - ${JSON.stringify(errorPayload.error)}`,
+      `HTTP ${status} on ${request.method} ${request.url} - ${internalErrorMessage}`,
       exception instanceof Error ? exception.stack : undefined,
     );
 
