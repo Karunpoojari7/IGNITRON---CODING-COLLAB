@@ -20,6 +20,8 @@ import { CompetitionControlPage } from './pages/admin/CompetitionControlPage';
 import { AnnouncementManagementPage } from './pages/admin/AnnouncementManagementPage';
 import { LeaderboardManagementPage } from './pages/admin/LeaderboardManagementPage';
 import { QuestionManagementPage } from './pages/admin/QuestionManagementPage';
+import { QuestionPreviewPage } from './pages/admin/QuestionPreviewPage';
+import { QuestionEditorPage } from './pages/admin/QuestionEditorPage';
 import { SubmissionsPage } from './pages/admin/SubmissionsPage';
 import { ReportsPage } from './pages/admin/ReportsPage';
 import { ProctoringMonitoringPage } from './pages/admin/ProctoringMonitoringPage';
@@ -175,6 +177,30 @@ export const App: React.FC = () => {
                 element={
                   <ProtectedRoute requiredType="ADMIN">
                     <QuestionManagementPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="admin/questions/:roundSlug/new"
+                element={
+                  <ProtectedRoute requiredType="ADMIN">
+                    <QuestionEditorPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="admin/questions/:roundSlug/:questionId"
+                element={
+                  <ProtectedRoute requiredType="ADMIN">
+                    <QuestionPreviewPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="admin/questions/:roundSlug/:questionId/edit"
+                element={
+                  <ProtectedRoute requiredType="ADMIN">
+                    <QuestionEditorPage />
                   </ProtectedRoute>
                 }
               />
