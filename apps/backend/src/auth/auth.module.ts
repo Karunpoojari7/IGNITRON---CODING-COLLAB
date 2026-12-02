@@ -16,14 +16,21 @@ import { DatabaseModule } from '../database/database.module';
     JwtModule.registerAsync({
       imports: [ConfigModule],
       inject: [ConfigService],
-      useFactory: (configService: ConfigService) => ({
-        secret:
-          configService.get<string>('app.auth.jwtSecret') ||
-          'ignitron-2k26-secret-development-key-change-in-production',
-        signOptions: {
-          expiresIn: configService.get<string>('app.auth.jwtExpiresIn') || '24h',
-        },
-      }),
+      useFactory: (configService: ConfigService) => {
+        const nodeEnv = configService.get<string>('app.nodeEnv') || process.env.NODE_ENV;
+        const secret = configService.get<string>('app.auth.jwtSecret');
+        if (!secret || (nodeEnv === 'production' && secret.trim().length < 32)) {
+          throw new Error(
+            'FATAL: JWT_SECRET must be explicitly configured (>= 32 chars in production).',
+          );
+        }
+        return {
+          secret,
+          signOptions: {
+            expiresIn: configService.get<string>('app.auth.jwtExpiresIn') || '24h',
+          },
+        };
+      },
     }),
   ],
   controllers: [AuthController],

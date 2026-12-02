@@ -12,6 +12,7 @@ import {
 } from '@nestjs/common';
 import { Response, Request } from 'express';
 import { ConfigService } from '@nestjs/config';
+import { Throttle } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
 import {
   AdminLoginDto,
@@ -56,6 +57,7 @@ export class AuthController {
   }
 
   @Post('admin/login')
+  @Throttle({ default: { limit: 15, ttl: 60000 }, ipSpray: { limit: 60, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
   async adminLogin(
     @Body() dto: AdminLoginDto,
@@ -67,6 +69,7 @@ export class AuthController {
   }
 
   @Post('team/register')
+  @Throttle({ default: { limit: 30, ttl: 60000 }, ipSpray: { limit: 60, ttl: 60000 } })
   @HttpCode(HttpStatus.CREATED)
   async registerTeam(@Body() dto: RegisterTeamDto) {
     const result = await this.authService.registerTeam(dto);
@@ -74,12 +77,14 @@ export class AuthController {
   }
 
   @Get('team/lookup/:teamCode')
+  @Throttle({ default: { limit: 20, ttl: 60000 }, ipSpray: { limit: 300, ttl: 60000 } })
   async lookupTeam(@Param('teamCode') teamCode: string) {
     const team = await this.authService.lookupTeam(teamCode);
     return { success: true, team };
   }
 
   @Post('team/login')
+  @Throttle({ default: { limit: 15, ttl: 60000 }, ipSpray: { limit: 300, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
   async teamLogin(
     @Body() dto: TeamLoginDto,
