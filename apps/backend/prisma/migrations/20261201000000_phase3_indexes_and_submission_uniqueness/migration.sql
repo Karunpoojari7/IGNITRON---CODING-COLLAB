@@ -1,5 +1,5 @@
 -- Phase 3: Cover runtime-created proctoring schema + justified composite indexes + final_submission_key
--- Forward-only, idempotent across both fresh DBs and existing DBs (MySQL 8.0)
+-- Compatible with both MySQL 8.0 and TiDB Serverless (no stored procedures)
 
 CREATE TABLE IF NOT EXISTS `proctoring_config` (
   `id` VARCHAR(191) NOT NULL DEFAULT 'global',
@@ -53,56 +53,16 @@ CREATE TABLE IF NOT EXISTS `proctoring_audit_logs` (
   INDEX `proctoring_audit_logs_created_at_idx` (`created_at`)
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
-DROP PROCEDURE IF EXISTS `ignitron_add_col_if_missing`;
-CREATE PROCEDURE `ignitron_add_col_if_missing`(
-  IN tbl VARCHAR(64),
-  IN col VARCHAR(64),
-  IN def TEXT
-)
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM information_schema.COLUMNS
-    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = tbl AND COLUMN_NAME = col
-  ) THEN
-    SET @sql = CONCAT('ALTER TABLE `', tbl, '` ADD COLUMN `', col, '` ', def);
-    PREPARE stmt FROM @sql;
-    EXECUTE stmt;
-    DEALLOCATE PREPARE stmt;
-  END IF;
-END;
+ALTER TABLE `team_sessions` ADD COLUMN `lock_status` VARCHAR(191) NOT NULL DEFAULT 'ACTIVE';
+ALTER TABLE `team_sessions` ADD COLUMN `locked_at` DATETIME(3) NULL;
+ALTER TABLE `team_sessions` ADD COLUMN `lock_reason` TEXT NULL;
+ALTER TABLE `team_sessions` ADD COLUMN `warning_count` INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE `team_sessions` ADD COLUMN `last_incident_id` VARCHAR(191) NULL;
+ALTER TABLE `submissions` ADD COLUMN `final_submission_key` VARCHAR(191) NULL;
 
-CALL `ignitron_add_col_if_missing`('team_sessions', 'lock_status', "VARCHAR(191) NOT NULL DEFAULT 'ACTIVE'");
-CALL `ignitron_add_col_if_missing`('team_sessions', 'locked_at', 'DATETIME(3) NULL');
-CALL `ignitron_add_col_if_missing`('team_sessions', 'lock_reason', 'TEXT NULL');
-CALL `ignitron_add_col_if_missing`('team_sessions', 'warning_count', 'INTEGER NOT NULL DEFAULT 0');
-CALL `ignitron_add_col_if_missing`('team_sessions', 'last_incident_id', 'VARCHAR(191) NULL');
-CALL `ignitron_add_col_if_missing`('submissions', 'final_submission_key', 'VARCHAR(191) NULL');
-
-DROP PROCEDURE IF EXISTS `ignitron_add_col_if_missing`;
-
-DROP PROCEDURE IF EXISTS `ignitron_add_idx_if_missing`;
-CREATE PROCEDURE `ignitron_add_idx_if_missing`(
-  IN tbl VARCHAR(64),
-  IN idx VARCHAR(64),
-  IN ddl TEXT
-)
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM information_schema.STATISTICS
-    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = tbl AND INDEX_NAME = idx
-  ) THEN
-    SET @sql = ddl;
-    PREPARE stmt FROM @sql;
-    EXECUTE stmt;
-    DEALLOCATE PREPARE stmt;
-  END IF;
-END;
-
-CALL `ignitron_add_idx_if_missing`('submissions', 'submissions_final_submission_key_key', 'CREATE UNIQUE INDEX `submissions_final_submission_key_key` ON `submissions`(`final_submission_key`)');
-CALL `ignitron_add_idx_if_missing`('submissions', 'idx_sub_team_round_test_q', 'CREATE INDEX `idx_sub_team_round_test_q` ON `submissions`(`team_id`, `round_id`, `is_test_run`, `question_id`)');
-CALL `ignitron_add_idx_if_missing`('team_round_progress', 'idx_trp_round_elig_score_sub', 'CREATE INDEX `idx_trp_round_elig_score_sub` ON `team_round_progress`(`round_id`, `eligibility_status`, `score`, `submitted_at`)');
-CALL `ignitron_add_idx_if_missing`('activity_logs', 'idx_act_action_created', 'CREATE INDEX `idx_act_action_created` ON `activity_logs`(`action`, `created_at`)');
-CALL `ignitron_add_idx_if_missing`('team_sessions', 'idx_ts_team_part_lock', 'CREATE INDEX `idx_ts_team_part_lock` ON `team_sessions`(`team_id`, `participant_id`, `lock_status`)');
-CALL `ignitron_add_idx_if_missing`('proctoring_incidents', 'idx_proc_inc_dedup', 'CREATE INDEX `idx_proc_inc_dedup` ON `proctoring_incidents`(`team_id`, `participant_id`, `round_number`, `event_type`, `created_at`)');
-
-DROP PROCEDURE IF EXISTS `ignitron_add_idx_if_missing`;
+CREATE UNIQUE INDEX `submissions_final_submission_key_key` ON `submissions`(`final_submission_key`);
+CREATE INDEX `idx_sub_team_round_test_q` ON `submissions`(`team_id`, `round_id`, `is_test_run`, `question_id`);
+CREATE INDEX `idx_trp_round_elig_score_sub` ON `team_round_progress`(`round_id`, `eligibility_status`, `score`, `submitted_at`);
+CREATE INDEX `idx_act_action_created` ON `activity_logs`(`action`, `created_at`);
+CREATE INDEX `idx_ts_team_part_lock` ON `team_sessions`(`team_id`, `participant_id`, `lock_status`);
+CREATE INDEX `idx_proc_inc_dedup` ON `proctoring_incidents`(`team_id`, `participant_id`, `round_number`, `event_type`, `created_at`);

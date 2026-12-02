@@ -68,5 +68,5 @@ EXPOSE 4000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD node -e "const http = require('http'); const port = process.env.PORT || process.env.BACKEND_PORT || 4000; const req = http.get('http://localhost:' + port + '/api/health', (r) => process.exit(r.statusCode === 200 ? 0 : 1)); req.on('error', () => process.exit(1));"
 
-# Launch NestJS production server only after Prisma migrations succeed (fail-fast)
-CMD ["sh", "-c", "npx prisma migrate deploy --schema=apps/backend/prisma/schema.prisma && exec node apps/backend/dist/main.js"]
+# Launch NestJS production server only after Prisma baseline/migrations succeed (fail-fast)
+CMD ["sh", "-c", "node apps/backend/prisma/deploy-and-baseline.mjs && exec node apps/backend/dist/main.js"]

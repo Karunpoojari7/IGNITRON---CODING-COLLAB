@@ -154,6 +154,7 @@ export class PrismaService
       await this.ensureColumn('submissions', 'judge0_token', 'VARCHAR(191) NULL');
       await this.ensureColumn('submissions', 'is_test_run', 'BOOLEAN NOT NULL DEFAULT false');
       await this.ensureColumn('submissions', 'question_id', 'VARCHAR(191) NULL');
+      await this.ensureColumn('submissions', 'final_submission_key', 'VARCHAR(191) NULL');
       await this.ensureColumn('submissions', 'test_case_results', 'JSON NULL');
       await this.ensureColumn('submissions', 'submitted_at', 'DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)');
       await this.ensureColumn('submissions', 'evaluated_at', 'DATETIME(3) NULL');
@@ -259,6 +260,7 @@ export class PrismaService
       `).catch(() => {});
 
       // 10. Ensure columns exist on team_round_progress
+      await this.ensureColumn('team_round_progress', 'locked_language', 'VARCHAR(191) NULL');
       await this.ensureColumn('team_round_progress', 'score_breakdown', 'JSON NULL');
       await this.ensureColumn('team_round_progress', 'eligibility_status', 'VARCHAR(191) NOT NULL DEFAULT \'PENDING\'');
       await this.ensureColumn('team_round_progress', 'participation_status', 'VARCHAR(191) NOT NULL DEFAULT \'NOT_STARTED\'');
