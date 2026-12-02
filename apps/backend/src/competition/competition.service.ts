@@ -37,6 +37,7 @@ import {
 @Injectable()
 export class CompetitionService implements OnModuleInit {
   private readonly logger = new Logger(CompetitionService.name);
+  private autoConcludeInFlight: Promise<boolean> | null = null;
 
   constructor(private readonly prisma: PrismaService) {}
 
@@ -71,7 +72,20 @@ export class CompetitionService implements OnModuleInit {
    */
   async getCompetitionState(): Promise<CompetitionStateDto> {
     let state = await this.getOrCreateGlobalState();
-    const now = new Date();
+    let now = new Date();
+
+    if (
+      state.deadlineAt &&
+      !state.isPaused &&
+      ['ROUND_1_ACTIVE', 'ROUND_2_ACTIVE', 'ROUND_3_ACTIVE'].includes(state.status) &&
+      now.getTime() >= state.deadlineAt.getTime()
+    ) {
+      const concluded = await this.autoConcludeActiveRoundIfExpired();
+      if (concluded) {
+        state = await this.getOrCreateGlobalState();
+        now = new Date();
+      }
+    }
 
     let currentRoundName: string | null = null;
     let eligibleTeamsCount = 0;
@@ -257,8 +271,9 @@ export class CompetitionService implements OnModuleInit {
     const state = await this.getOrCreateGlobalState();
     const now = new Date();
 
-    return await this.prisma.$transaction(async (tx) => {
-      // Re-verify current state inside transaction to prevent duplicate concurrency
+    return await this.prisma.$transaction(
+      async (tx) => {
+        // Re-verify current state inside transaction to prevent duplicate concurrency
       const currentState = await tx.competitionState.findUnique({
         where: { id: 'global' },
       });
@@ -413,34 +428,33 @@ export class CompetitionService implements OnModuleInit {
           const durationSeconds = r1.durationMinutes * 60;
           const deadline = new Date(now.getTime() + durationSeconds * 1000);
 
-          // All active teams with complete participant records (>=2) are eligible for Round 1
+          // All active teams with participant records are eligible for Round 1 (batched)
           const activeTeams = await tx.team.findMany({
             where: {
               isActive: true,
               participants: { some: {} },
             },
-            include: { participants: true },
+            select: { id: true },
           });
 
-          for (const team of activeTeams) {
-            await tx.teamRoundProgress.upsert({
-              where: {
-                teamId_roundId: {
-                  teamId: team.id,
-                  roundId: r1.id,
-                },
-              },
-              update: {
+          if (activeTeams.length > 0) {
+            const activeTeamIds = activeTeams.map((t) => t.id);
+            await tx.teamRoundProgress.updateMany({
+              where: { roundId: r1.id, teamId: { in: activeTeamIds } },
+              data: {
                 eligibilityStatus: 'ELIGIBLE',
                 participationStatus: 'NOT_STARTED',
               },
-              create: {
-                teamId: team.id,
+            });
+            await tx.teamRoundProgress.createMany({
+              data: activeTeamIds.map((teamId) => ({
+                teamId,
                 roundId: r1.id,
                 eligibilityStatus: 'ELIGIBLE',
                 participationStatus: 'NOT_STARTED',
                 score: 0,
-              },
+              })),
+              skipDuplicates: true,
             });
           }
 
@@ -830,24 +844,43 @@ export class CompetitionService implements OnModuleInit {
 
           const resetType = dto.resetType || 'FULL_RESET';
 
-          // Option A: Reset Demo Teams Only
+          // Option A: Reset Demo Teams Only (strict child-to-parent order for onDelete: Restrict)
           if (resetType === 'DEMO_ONLY') {
-            const deleted = await tx.team.deleteMany({
+            const demoTeams = await tx.team.findMany({
               where: { isDemo: true },
+              select: { id: true },
             });
+            const demoIds = demoTeams.map((t) => t.id);
+
+            let deletedCount = 0;
+            if (demoIds.length > 0) {
+              await tx.evaluation.deleteMany({ where: { submission: { teamId: { in: demoIds } } } });
+              await tx.submission.deleteMany({ where: { teamId: { in: demoIds } } });
+              await tx.teamMcqAnswer.deleteMany({ where: { teamId: { in: demoIds } } });
+              await tx.teamBugReport.deleteMany({ where: { teamId: { in: demoIds } } });
+              await tx.workspaceDraft.deleteMany({ where: { teamId: { in: demoIds } } });
+              await tx.teamRoundProgress.deleteMany({ where: { teamId: { in: demoIds } } });
+              await tx.proctoringAuditLog.deleteMany({ where: { teamId: { in: demoIds } } });
+              await tx.proctoringIncident.deleteMany({ where: { teamId: { in: demoIds } } });
+
+              const deleted = await tx.team.deleteMany({
+                where: { id: { in: demoIds }, isDemo: true },
+              });
+              deletedCount = deleted.count;
+            }
 
             await tx.activityLog.create({
               data: {
                 actorType: 'ADMIN',
                 actorId: adminId,
                 action: 'DEMO_TEAMS_RESET',
-                description: `Admin removed ${deleted.count} simulated demo teams. Genuine registered teams preserved.`,
-                metadata: { resetType: 'DEMO_ONLY', deletedCount: deleted.count },
+                description: `Admin removed ${deletedCount} simulated demo teams. Genuine registered teams preserved.`,
+                metadata: { resetType: 'DEMO_ONLY', deletedCount },
               },
             });
 
             return {
-              message: `Demo teams successfully cleared (${deleted.count} simulated teams removed). Genuine registered teams preserved.`,
+              message: `Demo teams successfully cleared (${deletedCount} simulated teams removed). Genuine registered teams preserved.`,
             };
           }
 
@@ -1044,7 +1077,7 @@ export class CompetitionService implements OnModuleInit {
         default:
           throw new BadRequestException(`Unsupported action: ${dto.action}`);
       }
-    });
+    }, { maxWait: 10000, timeout: 60000 });
   }
 
   /**
@@ -1067,23 +1100,22 @@ export class CompetitionService implements OnModuleInit {
       throw new NotFoundException('Required competition rounds not found');
     }
 
-    // Ensure all active teams have a Round 1 progress record if shortlisting into Round 2
+    // Ensure all active teams have a Round 1 progress record if shortlisting into Round 2 (batched)
     if (prevRoundNumber === 1) {
       const activeTeams = await this.prisma.team.findMany({
         where: { isActive: true },
         select: { id: true },
       });
-      for (const t of activeTeams) {
-        await this.prisma.teamRoundProgress.upsert({
-          where: { teamId_roundId: { teamId: t.id, roundId: prevRound.id } },
-          update: {},
-          create: {
+      if (activeTeams.length > 0) {
+        await this.prisma.teamRoundProgress.createMany({
+          data: activeTeams.map((t) => ({
             teamId: t.id,
             roundId: prevRound.id,
             eligibilityStatus: 'ELIGIBLE',
             participationStatus: 'NOT_STARTED',
             score: 0,
-          },
+          })),
+          skipDuplicates: true,
         });
       }
     }
@@ -1156,23 +1188,22 @@ export class CompetitionService implements OnModuleInit {
       throw new NotFoundException('Required competition rounds not found');
     }
 
-    // Ensure all active teams have a Round 1 progress record if shortlisting into Round 2
+    // Ensure all active teams have a Round 1 progress record if shortlisting into Round 2 (batched)
     if (prevRoundNumber === 1) {
       const activeTeams = await this.prisma.team.findMany({
         where: { isActive: true },
         select: { id: true },
       });
-      for (const t of activeTeams) {
-        await this.prisma.teamRoundProgress.upsert({
-          where: { teamId_roundId: { teamId: t.id, roundId: prevRound.id } },
-          update: {},
-          create: {
+      if (activeTeams.length > 0) {
+        await this.prisma.teamRoundProgress.createMany({
+          data: activeTeams.map((t) => ({
             teamId: t.id,
             roundId: prevRound.id,
             eligibilityStatus: 'ELIGIBLE',
             participationStatus: 'NOT_STARTED',
             score: 0,
-          },
+          })),
+          skipDuplicates: true,
         });
       }
     }
@@ -1192,35 +1223,40 @@ export class CompetitionService implements OnModuleInit {
       throw new BadRequestException('No eligible teams found in previous round to shortlist');
     }
 
-    let qualifiedCount = 0;
-    let disqualifiedCount = 0;
+    const qualifiedIds = prevProgress
+      .filter((item) => qualifiedSet.has(item.teamId))
+      .map((item) => item.teamId);
+    const disqualifiedIds = prevProgress
+      .filter((item) => !qualifiedSet.has(item.teamId))
+      .map((item) => item.teamId);
+
+    const qualifiedCount = qualifiedIds.length;
+    const disqualifiedCount = disqualifiedIds.length;
 
     const activityLog = await this.prisma.$transaction(async (tx) => {
-      for (const item of prevProgress) {
-        const isQualified = qualifiedSet.has(item.teamId);
-        if (isQualified) qualifiedCount++;
-        else disqualifiedCount++;
-
-        await tx.teamRoundProgress.upsert({
-          where: {
-            teamId_roundId: {
-              teamId: item.teamId,
-              roundId: targetRound.id,
-            },
-          },
-          update: {
-            eligibilityStatus: isQualified ? 'ELIGIBLE' : 'INELIGIBLE',
-            participationStatus: 'NOT_STARTED',
-          },
-          create: {
-            teamId: item.teamId,
-            roundId: targetRound.id,
-            eligibilityStatus: isQualified ? 'ELIGIBLE' : 'INELIGIBLE',
-            participationStatus: 'NOT_STARTED',
-            score: 0,
-          },
+      if (qualifiedIds.length > 0) {
+        await tx.teamRoundProgress.updateMany({
+          where: { roundId: targetRound.id, teamId: { in: qualifiedIds } },
+          data: { eligibilityStatus: 'ELIGIBLE', participationStatus: 'NOT_STARTED' },
         });
       }
+      if (disqualifiedIds.length > 0) {
+        await tx.teamRoundProgress.updateMany({
+          where: { roundId: targetRound.id, teamId: { in: disqualifiedIds } },
+          data: { eligibilityStatus: 'INELIGIBLE', participationStatus: 'NOT_STARTED' },
+        });
+      }
+
+      await tx.teamRoundProgress.createMany({
+        data: prevProgress.map((item) => ({
+          teamId: item.teamId,
+          roundId: targetRound.id,
+          eligibilityStatus: qualifiedSet.has(item.teamId) ? 'ELIGIBLE' : 'INELIGIBLE',
+          participationStatus: 'NOT_STARTED',
+          score: 0,
+        })),
+        skipDuplicates: true,
+      });
 
       return await tx.activityLog.create({
         data: {
@@ -1271,6 +1307,17 @@ export class CompetitionService implements OnModuleInit {
    * Retrieves specific competition progression status for an authenticated team
    */
   async getTeamCompetitionStatus(teamId: string): Promise<TeamCompetitionStatusDto> {
+    const initialState = await this.getOrCreateGlobalState();
+    const initialNow = new Date();
+    if (
+      initialState.deadlineAt &&
+      !initialState.isPaused &&
+      ['ROUND_1_ACTIVE', 'ROUND_2_ACTIVE', 'ROUND_3_ACTIVE'].includes(initialState.status) &&
+      initialNow.getTime() >= initialState.deadlineAt.getTime()
+    ) {
+      await this.autoConcludeActiveRoundIfExpired();
+    }
+
     const [team, state, rounds] = await Promise.all([
       this.prisma.team.findUnique({
         where: { id: teamId },
@@ -2110,11 +2157,21 @@ export class CompetitionService implements OnModuleInit {
           where: { isActive: true },
           select: { id: true },
         });
-        for (const t of activeTeams) {
-          await tx.teamRoundProgress.upsert({
-            where: { teamId_roundId: { teamId: t.id, roundId: round.id } },
-            update: { eligibilityStatus: 'ELIGIBLE', participationStatus: 'NOT_STARTED' },
-            create: { teamId: t.id, roundId: round.id, eligibilityStatus: 'ELIGIBLE', participationStatus: 'NOT_STARTED', score: 0 },
+        if (activeTeams.length > 0) {
+          const activeTeamIds = activeTeams.map((t) => t.id);
+          await tx.teamRoundProgress.updateMany({
+            where: { roundId: round.id, teamId: { in: activeTeamIds } },
+            data: { eligibilityStatus: 'ELIGIBLE', participationStatus: 'NOT_STARTED' },
+          });
+          await tx.teamRoundProgress.createMany({
+            data: activeTeamIds.map((teamId) => ({
+              teamId,
+              roundId: round.id,
+              eligibilityStatus: 'ELIGIBLE',
+              participationStatus: 'NOT_STARTED',
+              score: 0,
+            })),
+            skipDuplicates: true,
           });
         }
       }
@@ -2157,36 +2214,48 @@ export class CompetitionService implements OnModuleInit {
    * Concurrency-safe: only one transaction will transition the round.
    */
   async autoConcludeActiveRoundIfExpired(): Promise<boolean> {
-    const now = new Date();
-    const state = await this.prisma.competitionState.findUnique({
-      where: { id: 'global' },
-    });
-
-    if (!state || state.isPaused || !state.deadlineAt) {
-      return false;
+    if (this.autoConcludeInFlight) {
+      return await this.autoConcludeInFlight;
     }
 
-    if (!['ROUND_1_ACTIVE', 'ROUND_2_ACTIVE', 'ROUND_3_ACTIVE'].includes(state.status)) {
-      return false;
-    }
+    this.autoConcludeInFlight = (async () => {
+      const now = new Date();
+      const state = await this.prisma.competitionState.findUnique({
+        where: { id: 'global' },
+      });
 
-    if (now.getTime() < state.deadlineAt.getTime()) {
-      return false;
-    }
+      if (!state || state.isPaused || !state.deadlineAt) {
+        return false;
+      }
 
-    const currentRoundNumber =
-      state.currentRoundNumber ||
-      (state.status === 'ROUND_1_ACTIVE' ? 1 : state.status === 'ROUND_2_ACTIVE' ? 2 : 3);
+      if (!['ROUND_1_ACTIVE', 'ROUND_2_ACTIVE', 'ROUND_3_ACTIVE'].includes(state.status)) {
+        return false;
+      }
+
+      if (now.getTime() < state.deadlineAt.getTime()) {
+        return false;
+      }
+
+      const currentRoundNumber =
+        state.currentRoundNumber ||
+        (state.status === 'ROUND_1_ACTIVE' ? 1 : state.status === 'ROUND_2_ACTIVE' ? 2 : 3);
+
+      try {
+        this.logger.log(
+          `[Server Deadline Reached] Round ${currentRoundNumber} deadline (${state.deadlineAt.toISOString()}) expired at ${now.toISOString()}. Auto-concluding round...`,
+        );
+        await this.concludeRoundInternal(currentRoundNumber, 'SERVER_DEADLINE', 'system-timer');
+        return true;
+      } catch (err: any) {
+        this.logger.error(`Failed to auto-conclude expired Round ${currentRoundNumber}: ${err?.message || err}`);
+        return false;
+      }
+    })();
 
     try {
-      this.logger.log(
-        `[Server Deadline Reached] Round ${currentRoundNumber} deadline (${state.deadlineAt.toISOString()}) expired at ${now.toISOString()}. Auto-concluding round...`,
-      );
-      await this.concludeRoundInternal(currentRoundNumber, 'SERVER_DEADLINE', 'system-timer');
-      return true;
-    } catch (err: any) {
-      this.logger.error(`Failed to auto-conclude expired Round ${currentRoundNumber}: ${err?.message || err}`);
-      return false;
+      return await this.autoConcludeInFlight;
+    } finally {
+      this.autoConcludeInFlight = null;
     }
   }
 
@@ -2198,9 +2267,12 @@ export class CompetitionService implements OnModuleInit {
     reason: 'ADMIN_MANUAL' | 'SERVER_DEADLINE',
     adminId = 'system',
   ): Promise<{ message: string; nextStatus: string }> {
-    return await this.prisma.$transaction(async (tx) => {
-      return await this.concludeRoundInTx(tx, currentRoundNumber, reason, adminId);
-    });
+    return await this.prisma.$transaction(
+      async (tx) => {
+        return await this.concludeRoundInTx(tx, currentRoundNumber, reason, adminId);
+      },
+      { maxWait: 10000, timeout: 60000 },
+    );
   }
 
   /**
@@ -2240,6 +2312,31 @@ export class CompetitionService implements OnModuleInit {
     }
 
     const now = new Date();
+    // Atomic conditional state transition (acquires InnoDB row lock on 'global' so concurrent
+    // END_ROUND and auto-deadline transactions cannot both run round conclusion).
+    const claim = await tx.competitionState.updateMany({
+      where: {
+        id: 'global',
+        status: currentState.status,
+      },
+      data: {
+        status: nextStatus,
+        isPaused: false,
+        deadlineAt: now,
+        remainingDurationSeconds: 0,
+        countdownEndsAt: null,
+        preRoundAnnouncedRound: null,
+      },
+    });
+
+    if (claim.count === 0) {
+      const latestState = await tx.competitionState.findUnique({ where: { id: 'global' } });
+      return {
+        message: `Round ${currentRoundNumber} is already in state "${latestState?.status || nextStatus}".`,
+        nextStatus: latestState?.status || nextStatus,
+      };
+    }
+
     const currentRound = await tx.competitionRound.findUnique({
       where: { roundNumber: currentRoundNumber },
     });
@@ -2252,161 +2349,260 @@ export class CompetitionService implements OnModuleInit {
 
       // Automatic submission of unsent work for all eligible teams in this round
       if (currentRoundNumber === 1) {
-        const eligibleR1 = await tx.teamRoundProgress.findMany({
-          where: { roundId: currentRound.id, eligibilityStatus: 'ELIGIBLE' },
-        });
-        const r1Questions = await tx.question.findMany({
-          where: { roundId: currentRound.id, type: 'MCQ' },
-          select: { id: true, correctOption: true, marks: true },
-        });
+        const [eligibleR1, r1Questions] = await Promise.all([
+          tx.teamRoundProgress.findMany({
+            where: { roundId: currentRound.id, eligibilityStatus: 'ELIGIBLE' },
+          }),
+          tx.question.findMany({
+            where: { roundId: currentRound.id, type: 'MCQ' },
+            select: { id: true, correctOption: true, marks: true },
+          }),
+        ]);
 
-        for (const prog of eligibleR1) {
-          if (prog.participationStatus === 'SUBMITTED') {
-            continue;
-          }
+        const unsubmittedR1 = eligibleR1.filter(
+          (prog: any) => prog.participationStatus !== 'SUBMITTED',
+        );
 
-          const existingSub = await tx.submission.findFirst({
-            where: { teamId: prog.teamId, roundId: currentRound.id, isTestRun: false },
-            select: { id: true },
+        if (unsubmittedR1.length > 0) {
+          const unsubmittedTeamIds = unsubmittedR1.map((p: any) => p.teamId);
+          const existingSubs = await tx.submission.findMany({
+            where: {
+              roundId: currentRound.id,
+              isTestRun: false,
+              teamId: { in: unsubmittedTeamIds },
+            },
+            select: { teamId: true },
           });
-          if (existingSub) {
-            continue;
-          }
+          const existingSubTeamIds = new Set(existingSubs.map((s: any) => s.teamId));
 
-          let savedAnswers: Array<{ questionId: string; selectedOption: number | null }> = [];
-          try {
-            savedAnswers = await tx.teamMcqAnswer.findMany({
-              where: { teamId: prog.teamId },
-              select: { questionId: true, selectedOption: true },
-            });
-          } catch {
-            savedAnswers = [];
-          }
-
-          const validAnswers = savedAnswers.filter(
-            (a) => a.selectedOption !== null && a.selectedOption !== undefined,
+          const teamsToAutoSubmit = unsubmittedR1.filter(
+            (p: any) => !existingSubTeamIds.has(p.teamId),
           );
 
-          if (validAnswers.length === 0) {
-            await tx.teamRoundProgress.update({
-              where: { id: prog.id },
-              data: {
-                participationStatus: 'SUBMITTED',
-                score: 0,
-                scoreBreakdown: {
-                  totalQuestions: r1Questions.length,
-                  answeredCount: 0,
-                  correctCount: 0,
-                  autoSubmit: true,
-                  noAnswers: true,
-                },
+          if (teamsToAutoSubmit.length > 0) {
+            const teamIdsToAutoSubmit = teamsToAutoSubmit.map((p: any) => p.teamId);
+            let allSavedAnswers: Array<{
+              teamId: string;
+              questionId: string;
+              selectedOption: number | null;
+            }> = [];
+            try {
+              allSavedAnswers = await tx.teamMcqAnswer.findMany({
+                where: { teamId: { in: teamIdsToAutoSubmit } },
+                select: { teamId: true, questionId: true, selectedOption: true },
+              });
+            } catch {
+              allSavedAnswers = [];
+            }
+
+            const answersByTeam = new Map<
+              string,
+              Array<{ questionId: string; selectedOption: number | null }>
+            >();
+            for (const ans of allSavedAnswers) {
+              if (ans.selectedOption === null || ans.selectedOption === undefined) {
+                continue;
+              }
+              const list = answersByTeam.get(ans.teamId) || [];
+              list.push({ questionId: ans.questionId, selectedOption: ans.selectedOption });
+              answersByTeam.set(ans.teamId, list);
+            }
+
+            const questionMap = new Map<string, any>(
+              r1Questions.map((q: any) => [q.id, q]),
+            );
+
+            const zeroAnswerProgIds: string[] = [];
+            const submissionsToCreate: any[] = [];
+            const progressUpdates: Array<{
+              id: string;
+              score: number;
+              answeredCount: number;
+              correctCount: number;
+            }> = [];
+
+            for (const prog of teamsToAutoSubmit) {
+              const validAnswers = answersByTeam.get(prog.teamId) || [];
+              if (validAnswers.length === 0) {
+                zeroAnswerProgIds.push(prog.id);
+                continue;
+              }
+
+              let correctCount = 0;
+              for (const ans of validAnswers) {
+                const q = questionMap.get(ans.questionId);
+                if (q && q.correctOption !== null && ans.selectedOption === q.correctOption) {
+                  correctCount++;
+                }
+              }
+              const score = correctCount * 2.0;
+
+              submissionsToCreate.push({
+                teamId: prog.teamId,
+                roundId: currentRound.id,
+                sourceCode: JSON.stringify(validAnswers),
+                language: 'json',
+                score,
+                submissionStatus: 'EVALUATED',
                 submittedAt: now,
                 evaluatedAt: now,
-              },
-            });
-            continue;
-          }
+                isTestRun: false,
+                finalSubmissionKey: `${prog.teamId}:${currentRound.id}:ROUND`,
+                testCaseResults: {
+                  totalQuestions: r1Questions.length,
+                  answeredCount: validAnswers.length,
+                  correctCount,
+                  autoSubmit: true,
+                },
+              });
 
-          let correctCount = 0;
-          for (const ans of validAnswers) {
-            const q = r1Questions.find((item: any) => item.id === ans.questionId);
-            if (q && q.correctOption !== null && ans.selectedOption === q.correctOption) {
-              correctCount++;
+              progressUpdates.push({
+                id: prog.id,
+                score,
+                answeredCount: validAnswers.length,
+                correctCount,
+              });
+            }
+
+            if (zeroAnswerProgIds.length > 0) {
+              await tx.teamRoundProgress.updateMany({
+                where: { id: { in: zeroAnswerProgIds } },
+                data: {
+                  participationStatus: 'SUBMITTED',
+                  score: 0,
+                  scoreBreakdown: {
+                    totalQuestions: r1Questions.length,
+                    answeredCount: 0,
+                    correctCount: 0,
+                    autoSubmit: true,
+                    noAnswers: true,
+                  },
+                  submittedAt: now,
+                  evaluatedAt: now,
+                },
+              });
+            }
+
+            if (submissionsToCreate.length > 0) {
+              await tx.submission.createMany({
+                data: submissionsToCreate,
+                skipDuplicates: true,
+              });
+
+              const CHUNK_SIZE = 20;
+              for (let i = 0; i < progressUpdates.length; i += CHUNK_SIZE) {
+                const chunk = progressUpdates.slice(i, i + CHUNK_SIZE);
+                await Promise.all(
+                  chunk.map((item) =>
+                    tx.teamRoundProgress.update({
+                      where: { id: item.id },
+                      data: {
+                        participationStatus: 'SUBMITTED',
+                        score: item.score,
+                        scoreBreakdown: {
+                          totalQuestions: r1Questions.length,
+                          answeredCount: item.answeredCount,
+                          correctCount: item.correctCount,
+                          autoSubmit: true,
+                        },
+                        submittedAt: now,
+                        evaluatedAt: now,
+                      },
+                    }),
+                  ),
+                );
+              }
             }
           }
-          const score = correctCount * 2.0;
-
-          await tx.submission.create({
-            data: {
-              teamId: prog.teamId,
-              roundId: currentRound.id,
-              sourceCode: JSON.stringify(validAnswers),
-              language: 'json',
-              score,
-              submissionStatus: 'EVALUATED',
-              submittedAt: now,
-              evaluatedAt: now,
-              isTestRun: false,
-              testCaseResults: {
-                totalQuestions: r1Questions.length,
-                answeredCount: validAnswers.length,
-                correctCount,
-                autoSubmit: true,
-              },
-            },
-          });
-
-          await tx.teamRoundProgress.update({
-            where: { id: prog.id },
-            data: {
-              participationStatus: 'SUBMITTED',
-              score,
-              scoreBreakdown: {
-                totalQuestions: r1Questions.length,
-                answeredCount: validAnswers.length,
-                correctCount,
-                autoSubmit: true,
-              },
-              submittedAt: now,
-              evaluatedAt: now,
-            },
-          });
         }
 
         const r2 = await tx.competitionRound.findUnique({ where: { roundNumber: 2 } });
-        if (r2) {
-          for (const prog of eligibleR1) {
-            await tx.teamRoundProgress.upsert({
-              where: {
-                teamId_roundId: {
-                  teamId: prog.teamId,
-                  roundId: r2.id,
-                },
-              },
-              update: {
-                eligibilityStatus: 'ELIGIBLE',
-              },
-              create: {
-                teamId: prog.teamId,
-                roundId: r2.id,
-                eligibilityStatus: 'ELIGIBLE',
-                participationStatus: 'NOT_STARTED',
-                score: 0,
-              },
+        if (r2 && eligibleR1.length > 0) {
+          const eligibleTeamIds = eligibleR1.map((p: any) => p.teamId);
+          const existingR2 = await tx.teamRoundProgress.findMany({
+            where: {
+              roundId: r2.id,
+              teamId: { in: eligibleTeamIds },
+            },
+            select: { id: true, teamId: true, eligibilityStatus: true },
+          });
+          const existingR2Map = new Map<string, any>(
+            existingR2.map((r: any) => [r.teamId, r]),
+          );
+
+          const toUpdateIds = existingR2
+            .filter((r: any) => r.eligibilityStatus !== 'ELIGIBLE')
+            .map((r: any) => r.id);
+
+          const toCreateData = eligibleR1
+            .filter((p: any) => !existingR2Map.has(p.teamId))
+            .map((p: any) => ({
+              teamId: p.teamId,
+              roundId: r2.id,
+              eligibilityStatus: 'ELIGIBLE',
+              participationStatus: 'NOT_STARTED',
+              score: 0,
+            }));
+
+          if (toUpdateIds.length > 0) {
+            await tx.teamRoundProgress.updateMany({
+              where: { id: { in: toUpdateIds } },
+              data: { eligibilityStatus: 'ELIGIBLE' },
+            });
+          }
+
+          if (toCreateData.length > 0) {
+            await tx.teamRoundProgress.createMany({
+              data: toCreateData,
+              skipDuplicates: true,
             });
           }
         }
       } else if (currentRoundNumber === 2) {
-        const eligibleR2 = await tx.teamRoundProgress.findMany({
-          where: { roundId: currentRound.id, eligibilityStatus: 'ELIGIBLE' },
-        });
-        const r2Question = await tx.question.findFirst({
-          where: { roundId: currentRound.id },
-        });
+        const [eligibleR2, r2Question] = await Promise.all([
+          tx.teamRoundProgress.findMany({
+            where: { roundId: currentRound.id, eligibilityStatus: 'ELIGIBLE' },
+          }),
+          tx.question.findFirst({
+            where: { roundId: currentRound.id },
+          }),
+        ]);
 
-        for (const prog of eligibleR2) {
-          if (prog.participationStatus === 'SUBMITTED') {
-            continue;
-          }
+        const unsubmittedR2 = eligibleR2.filter(
+          (prog: any) => prog.participationStatus !== 'SUBMITTED',
+        );
 
-          const existingSub = await tx.submission.findFirst({
-            where: { teamId: prog.teamId, roundId: currentRound.id, isTestRun: false },
-            select: { id: true },
-          });
-
-          if (!existingSub) {
-            const draft = await tx.workspaceDraft.findUnique({
+        if (unsubmittedR2.length > 0) {
+          const unsubmittedTeamIds = unsubmittedR2.map((p: any) => p.teamId);
+          const [existingSubs, drafts] = await Promise.all([
+            tx.submission.findMany({
               where: {
-                teamId_roundId_caseNumber: {
-                  teamId: prog.teamId,
-                  roundId: currentRound.id,
-                  caseNumber: 1,
-                },
+                roundId: currentRound.id,
+                isTestRun: false,
+                teamId: { in: unsubmittedTeamIds },
               },
-            });
-            if (draft && draft.sourceCode.trim().length > 0) {
-              await tx.submission.create({
-                data: {
+              select: { teamId: true },
+            }),
+            tx.workspaceDraft.findMany({
+              where: {
+                roundId: currentRound.id,
+                caseNumber: 1,
+                teamId: { in: unsubmittedTeamIds },
+              },
+            }),
+          ]);
+
+          const existingSubTeamIds = new Set(existingSubs.map((s: any) => s.teamId));
+          const draftByTeam = new Map<string, any>(
+            drafts.map((d: any) => [d.teamId, d]),
+          );
+
+          const submissionsToCreate: any[] = [];
+          for (const prog of unsubmittedR2) {
+            if (!existingSubTeamIds.has(prog.teamId)) {
+              const draft = draftByTeam.get(prog.teamId);
+              if (draft && draft.sourceCode.trim().length > 0) {
+                submissionsToCreate.push({
                   teamId: prog.teamId,
                   roundId: currentRound.id,
                   questionId: r2Question?.id || null,
@@ -2415,14 +2611,19 @@ export class CompetitionService implements OnModuleInit {
                   submissionStatus: 'PENDING',
                   submittedAt: now,
                   isTestRun: false,
+                  finalSubmissionKey: `${prog.teamId}:${currentRound.id}:ROUND`,
                   testCaseResults: { autoSubmit: true },
-                },
-              });
+                });
+              }
             }
           }
 
-          await tx.teamRoundProgress.update({
-            where: { id: prog.id },
+          if (submissionsToCreate.length > 0) {
+            await tx.submission.createMany({ data: submissionsToCreate, skipDuplicates: true });
+          }
+
+          await tx.teamRoundProgress.updateMany({
+            where: { id: { in: unsubmittedR2.map((p: any) => p.id) } },
             data: {
               participationStatus: 'SUBMITTED',
               submittedAt: now,
@@ -2430,62 +2631,82 @@ export class CompetitionService implements OnModuleInit {
           });
         }
       } else if (currentRoundNumber === 3) {
-        const eligibleR3 = await tx.teamRoundProgress.findMany({
-          where: { roundId: currentRound.id, eligibilityStatus: 'ELIGIBLE' },
-        });
-        const r3Questions = await tx.question.findMany({
-          where: { roundId: currentRound.id },
-        });
+        const [eligibleR3, r3Questions] = await Promise.all([
+          tx.teamRoundProgress.findMany({
+            where: { roundId: currentRound.id, eligibilityStatus: 'ELIGIBLE' },
+          }),
+          tx.question.findMany({
+            where: { roundId: currentRound.id },
+          }),
+        ]);
 
-        for (const prog of eligibleR3) {
-          if (prog.participationStatus === 'SUBMITTED') {
-            continue;
-          }
+        const unsubmittedR3 = eligibleR3.filter(
+          (prog: any) => prog.participationStatus !== 'SUBMITTED',
+        );
 
-          for (const cNum of [1, 2, 3]) {
-            const q = r3Questions.find((item: any) => item.caseNumber === cNum);
-            if (!q) continue;
-
-            const existingSub = await tx.submission.findFirst({
+        if (unsubmittedR3.length > 0) {
+          const unsubmittedTeamIds = unsubmittedR3.map((p: any) => p.teamId);
+          const [existingSubs, drafts] = await Promise.all([
+            tx.submission.findMany({
               where: {
-                teamId: prog.teamId,
                 roundId: currentRound.id,
-                questionId: q.id,
                 isTestRun: false,
+                teamId: { in: unsubmittedTeamIds },
               },
-              select: { id: true },
-            });
+              select: { teamId: true, questionId: true },
+            }),
+            tx.workspaceDraft.findMany({
+              where: {
+                roundId: currentRound.id,
+                caseNumber: { in: [1, 2, 3] },
+                teamId: { in: unsubmittedTeamIds },
+              },
+            }),
+          ]);
 
-            if (!existingSub) {
-              const draft = await tx.workspaceDraft.findUnique({
-                where: {
-                  teamId_roundId_caseNumber: {
-                    teamId: prog.teamId,
-                    roundId: currentRound.id,
-                    caseNumber: cNum,
-                  },
-                },
-              });
+          const existingSubKeys = new Set(
+            existingSubs.map((s: any) => `${s.teamId}:${s.questionId}`),
+          );
+          const draftByTeamCase = new Map<string, any>(
+            drafts.map((d: any) => [`${d.teamId}:${d.caseNumber}`, d]),
+          );
+          const questionByCase = new Map<number, any>(
+            r3Questions
+              .filter((q: any) => q.caseNumber !== null && q.caseNumber !== undefined)
+              .map((q: any) => [q.caseNumber, q]),
+          );
+
+          const submissionsToCreate: any[] = [];
+          for (const prog of unsubmittedR3) {
+            for (const cNum of [1, 2, 3]) {
+              const q = questionByCase.get(cNum);
+              if (!q) continue;
+              if (existingSubKeys.has(`${prog.teamId}:${q.id}`)) continue;
+
+              const draft = draftByTeamCase.get(`${prog.teamId}:${cNum}`);
               if (draft && draft.sourceCode.trim().length > 0) {
-                await tx.submission.create({
-                  data: {
-                    teamId: prog.teamId,
-                    roundId: currentRound.id,
-                    questionId: q.id,
-                    sourceCode: draft.sourceCode,
-                    language: draft.language,
-                    submissionStatus: 'PENDING',
-                    submittedAt: now,
-                    isTestRun: false,
-                    testCaseResults: { autoSubmit: true },
-                  },
+                submissionsToCreate.push({
+                  teamId: prog.teamId,
+                  roundId: currentRound.id,
+                  questionId: q.id,
+                  sourceCode: draft.sourceCode,
+                  language: draft.language,
+                  submissionStatus: 'PENDING',
+                  submittedAt: now,
+                  isTestRun: false,
+                  finalSubmissionKey: `${prog.teamId}:${currentRound.id}:${q.id}`,
+                  testCaseResults: { autoSubmit: true },
                 });
               }
             }
           }
 
-          await tx.teamRoundProgress.update({
-            where: { id: prog.id },
+          if (submissionsToCreate.length > 0) {
+            await tx.submission.createMany({ data: submissionsToCreate });
+          }
+
+          await tx.teamRoundProgress.updateMany({
+            where: { id: { in: unsubmittedR3.map((p: any) => p.id) } },
             data: {
               participationStatus: 'SUBMITTED',
               submittedAt: now,
@@ -2494,18 +2715,6 @@ export class CompetitionService implements OnModuleInit {
         }
       }
     }
-
-    await tx.competitionState.update({
-      where: { id: 'global' },
-      data: {
-        status: nextStatus,
-        isPaused: false,
-        deadlineAt: now,
-        remainingDurationSeconds: 0,
-        countdownEndsAt: null,
-        preRoundAnnouncedRound: null,
-      },
-    });
 
     await tx.activityLog.create({
       data: {

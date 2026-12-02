@@ -23,6 +23,9 @@ import {
   GenerateDemoDataDto,
   BackendPublishLeaderboardDto,
   UpdateRoundDurationDto,
+  AnnounceRoundDto,
+  StartCountdownDto,
+  DeclareWinnerDto,
 } from './dto/competition.dto';
 
 @Controller('competition')
@@ -39,15 +42,19 @@ export class CompetitionController {
   }
 
   /**
-   * Health & Schema Synchronization trigger
+   * Health & Schema Synchronization trigger (Admin-only)
    */
   @Get('sync-schema')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN')
   async syncSchema() {
     await this.competitionService.healSchema();
     return { success: true, message: 'Database schema synchronized successfully.' };
   }
 
   @Post('sync-schema')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN')
   async syncSchemaPost() {
     await this.competitionService.healSchema();
     return { success: true, message: 'Database schema synchronized successfully.' };
@@ -109,7 +116,7 @@ export class CompetitionController {
   @Roles('ADMIN')
   @HttpCode(HttpStatus.OK)
   async announceRound(
-    @Body() body: { roundNumber: number },
+    @Body() body: AnnounceRoundDto,
     @CurrentUser() user: AuthUser,
   ) {
     const result = await this.competitionService.executeRoundControl(
@@ -127,7 +134,7 @@ export class CompetitionController {
   @Roles('ADMIN')
   @HttpCode(HttpStatus.OK)
   async startCountdown(
-    @Body() body: { roundNumber: number; durationSeconds?: number },
+    @Body() body: StartCountdownDto,
     @CurrentUser() user: AuthUser,
   ) {
     const result = await this.competitionService.executeRoundControl(
@@ -234,7 +241,7 @@ export class CompetitionController {
   @HttpCode(HttpStatus.OK)
   async declareWinner(
     @CurrentUser() user: AuthUser,
-    @Body() dto: { teamId: string; notes?: string },
+    @Body() dto: DeclareWinnerDto,
   ) {
     const result = await this.competitionService.declareWinner(dto, user.id);
     return { success: true, data: result };
