@@ -69,6 +69,7 @@ export const proctoringService = {
     participantId?: string;
     lockStatus?: string;
     date?: string;
+    includeArchived?: boolean;
   }): Promise<AdminProctoringSummaryItemDto[]> {
     const params = new URLSearchParams();
     if (filters?.roundNumber) params.append('roundNumber', String(filters.roundNumber));
@@ -78,6 +79,7 @@ export const proctoringService = {
       params.append('lockStatus', filters.lockStatus);
     }
     if (filters?.date) params.append('date', filters.date);
+    if (filters?.includeArchived) params.append('includeArchived', 'true');
     const qs = params.toString() ? `?${params.toString()}` : '';
     const res = await apiClient<ApiResponseWrapper<AdminProctoringSummaryItemDto[]>>(
       `/proctoring/incidents${qs}`,
