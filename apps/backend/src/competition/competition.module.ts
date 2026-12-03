@@ -10,6 +10,7 @@ import { ArenaService } from './arena.service';
 import { ArenaController } from './arena.controller';
 import { EvaluationService } from './evaluation.service';
 import { EvaluationController } from './evaluation.controller';
+import { SubmissionPdfService } from './submission-pdf.service';
 import { EventAnalyticsService } from './event-analytics.service';
 
 @Module({
@@ -25,6 +26,7 @@ import { EventAnalyticsService } from './event-analytics.service';
     QuestionsService,
     ArenaService,
     EvaluationService,
+    SubmissionPdfService,
     EventAnalyticsService,
   ],
   exports: [
@@ -32,6 +34,7 @@ import { EventAnalyticsService } from './event-analytics.service';
     QuestionsService,
     ArenaService,
     EvaluationService,
+    SubmissionPdfService,
     EventAnalyticsService,
   ],
 })
