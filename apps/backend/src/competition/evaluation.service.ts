@@ -25,10 +25,18 @@ export class EvaluationService {
     roundNumber?: number;
     teamId?: string;
     status?: SubmissionStatus | string;
+    historyMode?: 'ACTIVE' | 'HISTORY' | 'AUDIT';
   }): Promise<AdminSubmissionListItem[]> {
     const where: any = {
       isTestRun: false,
     };
+
+    if (filter.historyMode === 'HISTORY') {
+      where.isArchived = true;
+      where.excludeFromHistory = false;
+    } else if (filter.historyMode !== 'AUDIT') {
+      where.isArchived = false;
+    }
 
     if (filter.teamId) {
       where.teamId = filter.teamId;
@@ -364,6 +372,11 @@ export class EvaluationService {
     if (!submission) {
       throw new NotFoundException(`Submission with ID ${submissionId} not found.`);
     }
+    if (submission.isArchived) {
+      throw new BadRequestException(
+        'Archived submissions from previous restarted attempts cannot be graded into the active round score.',
+      );
+    }
 
     const now = new Date();
 
@@ -412,6 +425,8 @@ export class EvaluationService {
             where: {
               teamId: submission.teamId,
               roundId: submission.roundId,
+              isTestRun: false,
+              isArchived: false,
               submissionStatus: 'EVALUATED',
               score: { not: null },
             },

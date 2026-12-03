@@ -82,6 +82,13 @@ export const CompetitionControlPage: React.FC = () => {
   const [sortBy, setSortBy] = useState<'RANK' | 'SCORE_ASC' | 'NAME_ASC'>('RANK');
   const [shortlistStep, setShortlistStep] = useState<'SELECT' | 'CONFIRM'>('SELECT');
 
+  // Global Restart Round Modal State
+  const [restartModalRound, setRestartModalRound] = useState<number | null>(null);
+  const [restartConfirmChecked, setRestartConfirmChecked] = useState(false);
+  const [restartArchiveMode, setRestartArchiveMode] = useState<
+    'PRESERVE_HISTORY' | 'EXCLUDE_FROM_HISTORY'
+  >('PRESERVE_HISTORY');
+
   // Reset Modal State
   const [showResetModal, setShowResetModal] = useState(false);
   const [resetType, setResetType] = useState<'DEMO_ONLY' | 'FULL_RESET' | 'COMPLETE_RESET'>('DEMO_ONLY');
@@ -794,6 +801,21 @@ export const CompetitionControlPage: React.FC = () => {
                     <span>{r2ShortlistCount > 0 ? 'Edit Round 2 Shortlist' : 'Shortlist Teams for Round 2'}</span>
                   </button>
                 )}
+
+                {r1Summary?.status && r1Summary.status !== 'UPCOMING' && (
+                  <button
+                    onClick={() => {
+                      setRestartConfirmChecked(false);
+                      setRestartArchiveMode('PRESERVE_HISTORY');
+                      setRestartModalRound(1);
+                    }}
+                    disabled={!!loadingAction}
+                    className="w-full py-2 px-3 bg-indigo-50 border border-indigo-300 hover:bg-indigo-100 disabled:opacity-50 text-indigo-900 font-bold text-xs rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Restart Round 1 (Global)</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -979,6 +1001,21 @@ export const CompetitionControlPage: React.FC = () => {
                   >
                     <Users className="w-3.5 h-3.5" />
                     <span>{r3ShortlistCount > 0 ? 'Edit Finalist Shortlist' : 'Shortlist Finalists for Round 3'}</span>
+                  </button>
+                )}
+
+                {r2Summary?.status && r2Summary.status !== 'UPCOMING' && (
+                  <button
+                    onClick={() => {
+                      setRestartConfirmChecked(false);
+                      setRestartArchiveMode('PRESERVE_HISTORY');
+                      setRestartModalRound(2);
+                    }}
+                    disabled={!!loadingAction}
+                    className="w-full py-2 px-3 bg-indigo-50 border border-indigo-300 hover:bg-indigo-100 disabled:opacity-50 text-indigo-900 font-bold text-xs rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Restart Round 2 (Global)</span>
                   </button>
                 )}
               </div>
@@ -1175,6 +1212,21 @@ export const CompetitionControlPage: React.FC = () => {
                     <CheckCircle2 className="w-4 h-4 text-emerald-600" />
                     <span>Tournament Successfully Concluded</span>
                   </div>
+                )}
+
+                {r3Summary?.status && r3Summary.status !== 'UPCOMING' && (
+                  <button
+                    onClick={() => {
+                      setRestartConfirmChecked(false);
+                      setRestartArchiveMode('PRESERVE_HISTORY');
+                      setRestartModalRound(3);
+                    }}
+                    disabled={!!loadingAction}
+                    className="w-full py-2 px-3 bg-indigo-50 border border-indigo-300 hover:bg-indigo-100 disabled:opacity-50 text-indigo-900 font-bold text-xs rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Restart Round 3 (Global)</span>
+                  </button>
                 )}
               </div>
             </div>
@@ -1703,6 +1755,182 @@ export const CompetitionControlPage: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Modal: Global Restart Round */}
+      {restartModalRound !== null && (() => {
+        const roundInfo = compState?.rounds?.find((r) => r.roundNumber === restartModalRound);
+        const isCompletedRound = roundInfo?.status === 'COMPLETED';
+        const eligibleCount =
+          restartModalRound === 1
+            ? roundInfo?.eligibleCount ?? compState?.totalTeamsCount ?? 0
+            : roundInfo?.eligibleCount ?? 0;
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-lg w-full p-6 space-y-4 my-auto">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-indigo-100 border border-indigo-200 flex items-center justify-center text-indigo-700">
+                    <RotateCcw className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-extrabold text-slate-900">
+                      Global Restart — Round {restartModalRound}
+                    </h3>
+                    <p className="text-xs text-slate-500">{roundInfo?.name || `Round ${restartModalRound}`}</p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setRestartModalRound(null)}
+                  className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {isCompletedRound && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-950 space-y-1">
+                  <div className="font-bold flex items-center gap-1.5 text-rose-800">
+                    <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                    <span>Round {restartModalRound} Was Previously Completed</span>
+                  </div>
+                  <p>
+                    Existing Round {restartModalRound} submissions and scores will be replaced by a fresh attempt.
+                    Later-round submissions, marks, and completion records will remain completely preserved.
+                  </p>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-3 text-xs">
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="text-slate-500 uppercase text-[10px] font-bold">Eligible Teams Affected</div>
+                  <div className="text-lg font-extrabold text-slate-900 mt-0.5">{eligibleCount}</div>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="text-slate-500 uppercase text-[10px] font-bold">Current Round Status</div>
+                  <div className="text-sm font-bold text-indigo-800 mt-1">{roundInfo?.status || 'UNKNOWN'}</div>
+                </div>
+              </div>
+
+              {isCompletedRound && (
+                <div className="space-y-2 text-xs">
+                  <div className="font-bold text-slate-800">How should the previous Round {restartModalRound} attempt be handled?</div>
+                  <label
+                    className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer ${
+                      restartArchiveMode === 'PRESERVE_HISTORY'
+                        ? 'bg-indigo-50/70 border-indigo-400'
+                        : 'bg-white border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="restartArchiveMode"
+                      value="PRESERVE_HISTORY"
+                      checked={restartArchiveMode === 'PRESERVE_HISTORY'}
+                      onChange={() => setRestartArchiveMode('PRESERVE_HISTORY')}
+                      className="mt-0.5 text-indigo-600"
+                    />
+                    <div>
+                      <div className="font-bold text-slate-900">
+                        Option 1 — Preserve Previous Attempt (Recommended)
+                      </div>
+                      <div className="text-slate-600 mt-0.5">
+                        Archives previous submissions, answers, and scores in normal historical records, creates a fresh attempt, and preserves all other/later rounds.
+                      </div>
+                    </div>
+                  </label>
+                  <label
+                    className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer ${
+                      restartArchiveMode === 'EXCLUDE_FROM_HISTORY'
+                        ? 'bg-amber-50/70 border-amber-400'
+                        : 'bg-white border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="restartArchiveMode"
+                      value="EXCLUDE_FROM_HISTORY"
+                      checked={restartArchiveMode === 'EXCLUDE_FROM_HISTORY'}
+                      onChange={() => setRestartArchiveMode('EXCLUDE_FROM_HISTORY')}
+                      className="mt-0.5 text-amber-600"
+                    />
+                    <div>
+                      <div className="font-bold text-slate-900">
+                        Option 2 — Exclude Previous Attempt from Normal Historical View
+                      </div>
+                      <div className="text-slate-600 mt-0.5">
+                        Archives records for immutable audit purposes only and excludes them from normal historical views (no data is physically deleted). Preserves all other/later rounds.
+                      </div>
+                    </div>
+                  </label>
+                </div>
+              )}
+
+              <div className="space-y-2 text-xs">
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950">
+                  <div className="font-bold mb-1">What will be reset for Round {restartModalRound}:</div>
+                  <ul className="list-disc pl-4 space-y-0.5">
+                    <li>Active Round {restartModalRound} progress, answers, bug reports, and workspace drafts</li>
+                    <li>Round {restartModalRound} timer reset to {roundInfo?.durationMinutes ?? 30} minutes and launched live</li>
+                    <li>Eligible teams receive a fresh active attempt (attempt counter incremented)</li>
+                  </ul>
+                </div>
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-950">
+                  <div className="font-bold mb-1">What will be preserved:</div>
+                  <ul className="list-disc pl-4 space-y-0.5">
+                    <li>All previous Round {restartModalRound} submissions &amp; evaluations (archived, never deleted)</li>
+                    <li>All other rounds&apos; answers, submissions, marks, and shortlists (including later rounds)</li>
+                    <li>Team registrations, official questions, and global anti-cheat audit history</li>
+                  </ul>
+                </div>
+              </div>
+
+              <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={restartConfirmChecked}
+                  onChange={(e) => setRestartConfirmChecked(e.target.checked)}
+                  className="mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                />
+                <span>
+                  I confirm I want to globally restart <strong>Round {restartModalRound}</strong> for all{' '}
+                  <strong>{eligibleCount}</strong> eligible teams
+                  {isCompletedRound
+                    ? restartArchiveMode === 'EXCLUDE_FROM_HISTORY'
+                      ? ' and archive previous attempts as audit-only (excluded from normal history).'
+                      : ' and preserve previous attempts in historical records.'
+                    : ' and archive previous attempts.'}
+                </span>
+              </label>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  onClick={() => setRestartModalRound(null)}
+                  disabled={loadingAction === 'RESTART_ROUND'}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={async () => {
+                    const target = restartModalRound;
+                    const mode = restartArchiveMode;
+                    setRestartModalRound(null);
+                    await executeControl('RESTART_ROUND', {
+                      roundNumber: target,
+                      archiveMode: mode,
+                    });
+                  }}
+                  disabled={!restartConfirmChecked || loadingAction === 'RESTART_ROUND'}
+                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>{loadingAction === 'RESTART_ROUND' ? 'Restarting...' : 'Confirm Restart'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Modal: State Reset */}
       {showResetModal && (
