@@ -518,7 +518,7 @@ export class ArenaService {
       await tx.$queryRaw`SELECT id FROM team_round_progress WHERE team_id = ${teamUser.id} AND round_id = ${round.id} FOR UPDATE`;
 
       const existingSub = await tx.submission.findFirst({
-        where: { teamId: teamUser.id, roundId: round.id, isTestRun: false },
+        where: { teamId: teamUser.id, roundId: round.id, isTestRun: false, isArchived: false },
       });
 
       if (existingSub) {
@@ -550,6 +550,7 @@ export class ArenaService {
             score: calculatedScore,
             submissionStatus: 'EVALUATED',
             isTestRun: false,
+            attemptNumber: progress.attemptNumber || 1,
             finalSubmissionKey,
             testCaseResults: {
               totalQuestions: questions.length,
@@ -620,7 +621,7 @@ export class ArenaService {
 
     if (!locked) {
       const existingSub = await this.prisma.submission.findFirst({
-        where: { teamId: progress.teamId, roundId: progress.roundId, isTestRun: false },
+        where: { teamId: progress.teamId, roundId: progress.roundId, isTestRun: false, isArchived: false },
         select: { language: true },
       });
       const subLang = (existingSub?.language || '').toLowerCase().trim();
@@ -1502,7 +1503,7 @@ export class ArenaService {
         isCaseSubmitted = true;
         submittedAt = progress.submittedAt ? progress.submittedAt.toISOString() : null;
         const sub = await this.prisma.submission.findFirst({
-          where: { teamId: teamUser.id, roundId: round.id, isTestRun: false },
+          where: { teamId: teamUser.id, roundId: round.id, isTestRun: false, isArchived: false },
           orderBy: { submittedAt: 'desc' },
         });
         submissionId = sub?.id || null;
@@ -1514,6 +1515,7 @@ export class ArenaService {
           roundId: round.id,
           questionId: question.id,
           isTestRun: false,
+          isArchived: false,
         },
         orderBy: { submittedAt: 'desc' },
       });
@@ -1536,6 +1538,7 @@ export class ArenaService {
           roundId: round.id,
           questionId: { in: qIds },
           isTestRun: false,
+          isArchived: false,
         },
         select: { questionId: true },
       });
@@ -1665,7 +1668,7 @@ export class ArenaService {
       });
       if (question) {
         const existingSub = await this.prisma.submission.findFirst({
-          where: { teamId: teamUser.id, roundId: round.id, questionId: question.id, isTestRun: false },
+          where: { teamId: teamUser.id, roundId: round.id, questionId: question.id, isTestRun: false, isArchived: false },
         });
         if (existingSub) {
           throw new BadRequestException(`Case ${caseNumber} has already been submitted and cannot be modified.`);
@@ -1817,7 +1820,7 @@ export class ArenaService {
         throw new BadRequestException('Round 2 has already been submitted by your team.');
       }
       const existingR2Sub = await this.prisma.submission.findFirst({
-        where: { teamId: teamUser.id, roundId: round.id, isTestRun: false },
+        where: { teamId: teamUser.id, roundId: round.id, isTestRun: false, isArchived: false },
       });
       if (existingR2Sub) {
         throw new BadRequestException('Round 2 has already been submitted by your team.');
@@ -1836,7 +1839,7 @@ export class ArenaService {
       }
     } else if (roundNumber === 3 && question) {
       const existingSub = await this.prisma.submission.findFirst({
-        where: { teamId: teamUser.id, roundId: round.id, questionId: question.id, isTestRun: false },
+        where: { teamId: teamUser.id, roundId: round.id, questionId: question.id, isTestRun: false, isArchived: false },
       });
       if (existingSub) {
         throw new BadRequestException(`Case ${caseNumber} has already been submitted by your team.`);
@@ -2119,6 +2122,7 @@ export class ArenaService {
           roundId: round.id,
           ...(roundNumber === 2 ? {} : { questionId: question?.id || null }),
           isTestRun: false,
+          isArchived: false,
         },
       });
 
@@ -2165,6 +2169,7 @@ export class ArenaService {
           score: calculatedScore,
           judge0Token: firstToken,
           isTestRun: false,
+          attemptNumber: progress.attemptNumber || 1,
           finalSubmissionKey,
           testCaseResults: allTestCaseResults,
           submittedAt: now,
@@ -2191,7 +2196,7 @@ export class ArenaService {
       });
       const totalCases = r3Questions.length || 3;
       const allSubs = await this.prisma.submission.findMany({
-        where: { teamId: teamUser.id, roundId: round.id, isTestRun: false },
+        where: { teamId: teamUser.id, roundId: round.id, isTestRun: false, isArchived: false },
         select: { questionId: true, score: true },
       });
       const submittedQSet = new Set(allSubs.map((s) => s.questionId));

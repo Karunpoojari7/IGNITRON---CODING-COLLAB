@@ -221,24 +221,24 @@ export class CompetitionService implements OnModuleInit {
         return ['START_ROUND_1', 'ANNOUNCE_ROUND', 'START_COUNTDOWN', 'CANCEL_COUNTDOWN', 'RESET_COMPETITION'];
       case 'ROUND_1_ACTIVE':
         return isPaused
-          ? ['RESUME_ROUND', 'END_ROUND', 'RESET_COMPETITION']
-          : ['PAUSE_ROUND', 'END_ROUND', 'RESET_COMPETITION'];
+          ? ['RESUME_ROUND', 'END_ROUND', 'RESTART_ROUND', 'RESET_COMPETITION']
+          : ['PAUSE_ROUND', 'END_ROUND', 'RESTART_ROUND', 'RESET_COMPETITION'];
       case 'ROUND_1_EVALUATION':
-        return ['START_ROUND_2', 'ANNOUNCE_ROUND', 'START_COUNTDOWN', 'CANCEL_COUNTDOWN', 'RESET_COMPETITION'];
+        return ['START_ROUND_2', 'ANNOUNCE_ROUND', 'START_COUNTDOWN', 'CANCEL_COUNTDOWN', 'RESTART_ROUND', 'RESET_COMPETITION'];
       case 'ROUND_2_ACTIVE':
         return isPaused
-          ? ['RESUME_ROUND', 'END_ROUND', 'RESET_COMPETITION']
-          : ['PAUSE_ROUND', 'END_ROUND', 'RESET_COMPETITION'];
+          ? ['RESUME_ROUND', 'END_ROUND', 'RESTART_ROUND', 'RESET_COMPETITION']
+          : ['PAUSE_ROUND', 'END_ROUND', 'RESTART_ROUND', 'RESET_COMPETITION'];
       case 'ROUND_2_EVALUATION':
-        return ['START_ROUND_3', 'ANNOUNCE_ROUND', 'START_COUNTDOWN', 'CANCEL_COUNTDOWN', 'RESET_COMPETITION'];
+        return ['START_ROUND_3', 'ANNOUNCE_ROUND', 'START_COUNTDOWN', 'CANCEL_COUNTDOWN', 'RESTART_ROUND', 'RESET_COMPETITION'];
       case 'ROUND_3_ACTIVE':
         return isPaused
-          ? ['RESUME_ROUND', 'END_ROUND', 'RESET_COMPETITION']
-          : ['PAUSE_ROUND', 'END_ROUND', 'RESET_COMPETITION'];
+          ? ['RESUME_ROUND', 'END_ROUND', 'RESTART_ROUND', 'RESET_COMPETITION']
+          : ['PAUSE_ROUND', 'END_ROUND', 'RESTART_ROUND', 'RESET_COMPETITION'];
       case 'FINAL_EVALUATION':
-        return ['COMPLETE_COMPETITION', 'RESET_COMPETITION'];
+        return ['COMPLETE_COMPETITION', 'RESTART_ROUND', 'RESET_COMPETITION'];
       case 'COMPLETED':
-        return ['RESET_COMPETITION'];
+        return ['RESTART_ROUND', 'RESET_COMPETITION'];
       default:
         return ['RESET_COMPETITION'];
     }
@@ -833,6 +833,186 @@ export class CompetitionService implements OnModuleInit {
           return { message: 'IGNITRON 2K26 Competition marked COMPLETED' };
         }
 
+        case 'RESTART_ROUND': {
+          const targetRound = dto.roundNumber;
+          if (!targetRound || ![1, 2, 3].includes(targetRound)) {
+            throw new BadRequestException('A valid roundNumber (1, 2, or 3) is required to restart a round.');
+          }
+
+          // Acquire pessimistic lock on global competition state to serialize concurrent restart requests
+          if (typeof (tx as any).$queryRaw === 'function') {
+            await tx.$queryRaw`SELECT id FROM competition_state WHERE id = 'global' FOR UPDATE`;
+          }
+
+          const round = await tx.competitionRound.findUnique({
+            where: { roundNumber: targetRound },
+          });
+          if (!round) {
+            throw new NotFoundException(`Round ${targetRound} not found.`);
+          }
+          if (round.status === 'UPCOMING') {
+            throw new BadRequestException(
+              `Round ${targetRound} has not been started yet and cannot be restarted.`,
+            );
+          }
+
+          const wasPreviouslyCompleted = round.status === 'COMPLETED';
+          const archiveMode: 'PRESERVE_HISTORY' | 'EXCLUDE_FROM_HISTORY' =
+            dto.archiveMode === 'EXCLUDE_FROM_HISTORY'
+              ? 'EXCLUDE_FROM_HISTORY'
+              : 'PRESERVE_HISTORY';
+          const excludeFromHistory = archiveMode === 'EXCLUDE_FROM_HISTORY';
+
+          // For Round 1, ensure any active registered team without a progress row has one initialized
+          if (targetRound === 1) {
+            const teamsMissingProgress = await tx.team.findMany({
+              where: {
+                status: 'ACTIVE',
+                roundProgress: { none: { roundId: round.id } },
+              },
+              select: { id: true },
+            });
+            if (teamsMissingProgress.length > 0) {
+              await tx.teamRoundProgress.createMany({
+                data: teamsMissingProgress.map((t) => ({
+                  teamId: t.id,
+                  roundId: round.id,
+                  eligibilityStatus: 'ELIGIBLE',
+                  participationStatus: 'NOT_STARTED',
+                  attemptNumber: 1,
+                })),
+                skipDuplicates: true,
+              });
+            }
+          }
+
+          // 1. Archive all active (non-archived) submissions for this round without deleting history
+          const activeSubmissions = await tx.submission.findMany({
+            where: { roundId: round.id, isArchived: false },
+            select: { id: true, attemptNumber: true, finalSubmissionKey: true },
+          });
+
+          for (const sub of activeSubmissions) {
+            const archivedKey = sub.finalSubmissionKey
+              ? `${sub.finalSubmissionKey}:ARCHIVED:A${sub.attemptNumber}:${sub.id}`
+              : null;
+            await tx.submission.update({
+              where: { id: sub.id },
+              data: {
+                isArchived: true,
+                excludeFromHistory,
+                archivedAt: now,
+                archivedByAdminId: adminId,
+                finalSubmissionKey: archivedKey,
+              },
+            });
+          }
+
+          // 2. Clear only this round's operational working state (preserve other rounds & anti-cheat history)
+          if (targetRound === 1 || targetRound === 3) {
+            await tx.teamMcqAnswer.deleteMany({
+              where: { question: { roundId: round.id } },
+            });
+          }
+          if (targetRound === 2) {
+            await tx.teamBugReport.deleteMany({
+              where: { question: { roundId: round.id } },
+            });
+          }
+          if (targetRound === 2 || targetRound === 3) {
+            await tx.workspaceDraft.deleteMany({
+              where: { roundId: round.id },
+            });
+          }
+
+          // 3. Reset eligible teams' active progress for this round and increment attemptNumber
+          const progressUpdate = await tx.teamRoundProgress.updateMany({
+            where: { roundId: round.id, eligibilityStatus: 'ELIGIBLE' },
+            data: {
+              participationStatus: 'NOT_STARTED',
+              lockedLanguage: null,
+              score: 0,
+              scoreBreakdown: null as any,
+              startedAt: null,
+              submittedAt: null,
+              evaluatedAt: null,
+              attemptNumber: { increment: 1 },
+              lastRestartedAt: now,
+            },
+          });
+
+          // 4. Transition ONLY the selected round & global competition state (never touch other rounds)
+          await tx.competitionRound.update({
+            where: { id: round.id },
+            data: {
+              status: 'ACTIVE',
+              isLeaderboardPublished: false,
+              leaderboardPublishedAt: null,
+            },
+          });
+
+          const totalSecs = round.durationMinutes * 60;
+          const newDeadline = new Date(now.getTime() + totalSecs * 1000);
+          const nextStatus =
+            targetRound === 1
+              ? 'ROUND_1_ACTIVE'
+              : targetRound === 2
+              ? 'ROUND_2_ACTIVE'
+              : 'ROUND_3_ACTIVE';
+
+          await tx.competitionState.update({
+            where: { id: 'global' },
+            data: {
+              status: nextStatus,
+              currentRoundNumber: targetRound,
+              isPaused: false,
+              startedAt: now,
+              deadlineAt: newDeadline,
+              pausedAt: null,
+              remainingDurationSeconds: totalSecs,
+              totalDurationSeconds: totalSecs,
+              countdownEndsAt: null,
+            },
+          });
+
+          await tx.announcement.create({
+            data: {
+              title: `Round ${targetRound} Restarted — Fresh Attempt Live`,
+              message: `Round ${targetRound} (${round.name}) has been globally restarted by competition administrators. All eligible teams now have a fresh active attempt; previous submissions remain archived.`,
+              priority: 'HIGH',
+              isPublished: true,
+              publishedAt: now,
+              authorId: adminId,
+            },
+          });
+
+          await tx.activityLog.create({
+            data: {
+              actorType: 'ADMIN',
+              actorId: adminId,
+              action: 'GLOBAL_ROUND_RESTART',
+              description: `Admin globally restarted Round ${targetRound} (${round.name}). Affected teams: ${progressUpdate.count}, archived submissions: ${activeSubmissions.length}.`,
+              metadata: {
+                roundId: round.id,
+                roundNumber: targetRound,
+                adminId,
+                wasPreviouslyCompleted,
+                archiveMode,
+                restartedAt: now.toISOString(),
+                affectedTeamsCount: progressUpdate.count,
+                archivedAttemptsCount: activeSubmissions.length,
+                result: 'SUCCESS',
+              },
+            },
+          });
+
+          return {
+            message: `Round ${targetRound} restarted for ${progressUpdate.count} eligible teams (${activeSubmissions.length} previous submission records archived).`,
+            affectedTeamsCount: progressUpdate.count,
+            archivedAttemptsCount: activeSubmissions.length,
+          };
+        }
+
         case 'RESET_COMPETITION': {
           // Verify Super Admin authorization
           const requestingAdmin = await tx.adminAccount.findUnique({
@@ -897,6 +1077,20 @@ export class CompetitionService implements OnModuleInit {
 
             // Reset all team round progress records
             await tx.teamRoundProgress.deleteMany({});
+
+            // Archive active proctoring incidents (preserving audit history) & clear active session locks
+            await tx.proctoringIncident.updateMany({
+              where: { isArchived: false },
+              data: { isArchived: true, archivedAt: now },
+            });
+            await tx.teamSession.updateMany({
+              data: {
+                lockStatus: 'ACTIVE',
+                lockReason: null,
+                lockedAt: null,
+                warningCount: 0,
+              },
+            });
 
             // Reset Global State to STANDBY
             await tx.competitionState.update({
@@ -1042,7 +1236,19 @@ export class CompetitionService implements OnModuleInit {
               await tx.submission.deleteMany({});
             }
 
-            // 6. End active team sessions to prevent displacement locks
+            // 6. Archive proctoring incidents (preserving audit history) & clear active team sessions
+            await tx.proctoringIncident.updateMany({
+              where: { isArchived: false },
+              data: { isArchived: true, archivedAt: now },
+            });
+            await tx.teamSession.updateMany({
+              data: {
+                lockStatus: 'ACTIVE',
+                lockReason: null,
+                lockedAt: null,
+                warningCount: 0,
+              },
+            });
             await tx.teamSession.updateMany({
               where: { status: 'ACTIVE' },
               data: {
@@ -2369,6 +2575,7 @@ export class CompetitionService implements OnModuleInit {
             where: {
               roundId: currentRound.id,
               isTestRun: false,
+              isArchived: false,
               teamId: { in: unsubmittedTeamIds },
             },
             select: { teamId: true },
@@ -2447,6 +2654,7 @@ export class CompetitionService implements OnModuleInit {
                 submittedAt: now,
                 evaluatedAt: now,
                 isTestRun: false,
+                attemptNumber: prog.attemptNumber || 1,
                 finalSubmissionKey: `${prog.teamId}:${currentRound.id}:ROUND`,
                 testCaseResults: {
                   totalQuestions: r1Questions.length,
@@ -2579,6 +2787,7 @@ export class CompetitionService implements OnModuleInit {
               where: {
                 roundId: currentRound.id,
                 isTestRun: false,
+                isArchived: false,
                 teamId: { in: unsubmittedTeamIds },
               },
               select: { teamId: true },
@@ -2611,6 +2820,7 @@ export class CompetitionService implements OnModuleInit {
                   submissionStatus: 'PENDING',
                   submittedAt: now,
                   isTestRun: false,
+                  attemptNumber: prog.attemptNumber || 1,
                   finalSubmissionKey: `${prog.teamId}:${currentRound.id}:ROUND`,
                   testCaseResults: { autoSubmit: true },
                 });
@@ -2651,6 +2861,7 @@ export class CompetitionService implements OnModuleInit {
               where: {
                 roundId: currentRound.id,
                 isTestRun: false,
+                isArchived: false,
                 teamId: { in: unsubmittedTeamIds },
               },
               select: { teamId: true, questionId: true },
@@ -2694,6 +2905,7 @@ export class CompetitionService implements OnModuleInit {
                   submissionStatus: 'PENDING',
                   submittedAt: now,
                   isTestRun: false,
+                  attemptNumber: prog.attemptNumber || 1,
                   finalSubmissionKey: `${prog.teamId}:${currentRound.id}:${q.id}`,
                   testCaseResults: { autoSubmit: true },
                 });
