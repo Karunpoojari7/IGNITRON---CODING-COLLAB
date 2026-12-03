@@ -582,8 +582,12 @@ export class ProctoringService {
     participantId?: string;
     lockStatus?: string;
     date?: string;
+    includeArchived?: boolean;
   }): Promise<AdminProctoringSummaryItemDto[]> {
     const whereClause: any = {};
+    if (!filters.includeArchived) {
+      whereClause.isArchived = false;
+    }
     if (filters.roundNumber) whereClause.roundNumber = Number(filters.roundNumber);
     if (filters.teamId) whereClause.teamId = filters.teamId;
     if (filters.participantId) whereClause.participantId = filters.participantId;
@@ -606,7 +610,7 @@ export class ProctoringService {
     const teamIds = Array.from(new Set(incidents.map((i) => i.teamId)));
     const participantIds = Array.from(new Set(incidents.map((i) => i.participantId)));
 
-    const [teams, participants, sessions] = await Promise.all([
+    const [teams, participants, sessions, disqualifiedProgress] = await Promise.all([
       this.prisma.team.findMany({
         where: { id: { in: teamIds } },
         select: { id: true, teamCode: true, teamName: true, status: true },
@@ -628,7 +632,15 @@ export class ProctoringService {
           warningCount: true,
         },
       }),
+      this.prisma.teamRoundProgress?.findMany
+        ? this.prisma.teamRoundProgress.findMany({
+            where: { teamId: { in: teamIds }, participationStatus: 'DISQUALIFIED' },
+            select: { teamId: true },
+          })
+        : Promise.resolve([]),
     ]);
+
+    const disqualifiedTeamIds = new Set(disqualifiedProgress.map((p) => p.teamId));
 
     const teamMap = new Map(teams.map((t) => [t.id, t]));
     const participantMap = new Map(participants.map((p) => [p.id, p]));
@@ -657,7 +669,8 @@ export class ProctoringService {
       };
 
       if (!grouped.has(key)) {
-        const isDisqualified = team?.status === 'DISQUALIFIED';
+        const isDisqualified =
+          team?.status === 'DISQUALIFIED' || disqualifiedTeamIds.has(inc.teamId);
         const lockStatus: ProctoringLockStatus = isDisqualified
           ? 'BLOCKED'
           : ((sess?.lockStatus as ProctoringLockStatus) || 'ACTIVE');
@@ -791,6 +804,39 @@ export class ProctoringService {
       }
       message = 'Formal proctoring warning issued to participant.';
     } else if (dto.action === 'UNLOCK') {
+      const roundDisqualified = this.prisma.teamRoundProgress?.findFirst
+        ? await this.prisma.teamRoundProgress.findFirst({
+            where: { teamId: dto.teamId, participationStatus: 'DISQUALIFIED' },
+            select: { id: true },
+          })
+        : null;
+      if (team.status === 'DISQUALIFIED' || roundDisqualified) {
+        throw new BadRequestException(
+          'Cannot unlock a disqualified team. Disqualification must be reviewed separately.',
+        );
+      }
+      if (team.status !== 'ACTIVE') {
+        throw new BadRequestException(
+          `Cannot unlock participant because team status is ${team.status}.`,
+        );
+      }
+      if (previousState === 'ACTIVE') {
+        const pendingLockedCount = await this.prisma.proctoringIncident.count({
+          where: {
+            teamId: dto.teamId,
+            ...(dto.participantId ? { participantId: dto.participantId } : {}),
+            isArchived: false,
+            reviewStatus: { in: ['PENDING', 'KEPT_LOCKED'] },
+          },
+        });
+        if (pendingLockedCount === 0) {
+          return {
+            success: true,
+            lockStatus: 'ACTIVE',
+            message: 'Participant is already unlocked and active.',
+          };
+        }
+      }
       newState = 'ACTIVE';
       newReviewStatus = 'UNLOCKED';
       if (dto.participantId) {
@@ -874,12 +920,13 @@ export class ProctoringService {
       message = `Team "${team.teamName}" disqualified from Round ${targetRoundNumber}. All submissions and audit logs preserved.`;
     }
 
-    // Update pending incidents' reviewStatus
+    // Update active incidents' reviewStatus
     await this.prisma.proctoringIncident.updateMany({
       where: {
         teamId: dto.teamId,
         ...(dto.participantId ? { participantId: dto.participantId } : {}),
-        reviewStatus: 'PENDING',
+        isArchived: false,
+        reviewStatus: { in: ['PENDING', 'KEPT_LOCKED', 'WARNED'] },
       },
       data: { reviewStatus: newReviewStatus },
     });

@@ -76,14 +76,17 @@ export class ProctoringController {
     @Query('participantId') participantId?: string,
     @Query('lockStatus') lockStatus?: string,
     @Query('date') date?: string,
+    @Query('includeArchived') includeArchivedStr?: string,
   ) {
     const roundNumber = roundNumberStr ? parseInt(roundNumberStr, 10) : undefined;
+    const includeArchived = includeArchivedStr === 'true';
     const data = await this.proctoringService.listAdminIncidents({
       roundNumber,
       teamId,
       participantId,
       lockStatus,
       date,
+      includeArchived,
     });
     return { success: true, data };
   }
