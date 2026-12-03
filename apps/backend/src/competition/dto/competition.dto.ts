@@ -27,6 +27,7 @@ export class RoundControlDto {
     'ANNOUNCE_ROUND',
     'START_COUNTDOWN',
     'CANCEL_COUNTDOWN',
+    'RESTART_ROUND',
   ], { message: 'Invalid round control action' })
   @IsNotEmpty({ message: 'Action is required' })
   action!: RoundControlAction;
@@ -38,6 +39,10 @@ export class RoundControlDto {
   @IsIn(['DEMO_ONLY', 'FULL_RESET', 'COMPLETE_RESET'])
   @IsOptional()
   resetType?: 'DEMO_ONLY' | 'FULL_RESET' | 'COMPLETE_RESET';
+
+  @IsIn(['PRESERVE_HISTORY', 'EXCLUDE_FROM_HISTORY'])
+  @IsOptional()
+  archiveMode?: 'PRESERVE_HISTORY' | 'EXCLUDE_FROM_HISTORY';
 
   @IsInt()
   @IsOptional()

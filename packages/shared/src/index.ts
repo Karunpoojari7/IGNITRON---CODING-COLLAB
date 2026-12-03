@@ -490,12 +490,14 @@ export type RoundControlAction =
   | 'RESET_COMPETITION'
   | 'ANNOUNCE_ROUND'
   | 'START_COUNTDOWN'
-  | 'CANCEL_COUNTDOWN';
+  | 'CANCEL_COUNTDOWN'
+  | 'RESTART_ROUND';
 
 export interface RoundControlDto {
   action: RoundControlAction;
   notes?: string;
   resetType?: 'DEMO_ONLY' | 'FULL_RESET' | 'COMPLETE_RESET';
+  archiveMode?: 'PRESERVE_HISTORY' | 'EXCLUDE_FROM_HISTORY';
   countdownDurationSeconds?: number;
   roundNumber?: number;
 }
