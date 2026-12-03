@@ -241,14 +241,22 @@ export class Judge0ClientService {
         if (submitRes.status === 401 || submitRes.status === 403) {
           this.logger.error(`Judge0 authentication failed (HTTP ${submitRes.status}).`);
           throw new ServiceUnavailableException(
-            'Judge0 authentication failed. Please contact competition administrators.',
+            'Code execution authentication failed. Please contact competition administrators.',
+          );
+        }
+        if (submitRes.status === 429) {
+          this.logger.warn('Judge0 rate limit exceeded (HTTP 429).');
+          throw new ServiceUnavailableException(
+            'Code execution service is currently rate-limited. Please wait a moment and try again.',
           );
         }
         this.logger.error(`Judge0 API error ${submitRes.status}: ${errorText}`);
         if (submitRes.status === 400 || submitRes.status === 422) {
-          throw new BadRequestException(`Judge0 execution rejected: ${errorText}`);
+          throw new BadRequestException('Code execution request was rejected by the sandbox.');
         }
-        throw new ServiceUnavailableException(`Judge0 execution failed: ${errorText}`);
+        throw new ServiceUnavailableException(
+          'Code execution service is temporarily unavailable. Please try again later.',
+        );
       }
 
       const submitData = await submitRes.json();
@@ -313,7 +321,15 @@ export class Judge0ClientService {
       if (err?.name === 'AbortError') {
         this.logger.error(`HTTP request to Judge0 timed out at ${this.judge0Url}`);
         throw new ServiceUnavailableException(
-          'Code execution service is temporarily unavailable. Please try again later.',
+          'Code execution request timed out while waiting for the execution service. Please try again.',
+        );
+      }
+
+      const causeCode = err?.cause?.code || err?.code;
+      if (causeCode === 'ENOTFOUND' || causeCode === 'EAI_AGAIN' || causeCode === 'ECONNREFUSED' || causeCode === 'ETIMEDOUT') {
+        this.logger.error(`Judge0 CE network/DNS failure (${causeCode}) at ${this.judge0Url}`);
+        throw new ServiceUnavailableException(
+          'Code execution service could not be reached. Please try again later.',
         );
       }
 
