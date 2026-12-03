@@ -4,6 +4,7 @@ import {
   ServiceUnavailableException,
   BadRequestException,
 } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import { ConfigService } from '@nestjs/config';
 import {
   OFFICIAL_JUDGE0_LANGUAGES,
@@ -13,12 +14,24 @@ import {
   EXECUTION_LIMITS,
 } from '@ignitron/shared';
 
+export type Judge0DiagnosticCode =
+  | 'JUDGE0_CONFIG_MISSING'
+  | 'JUDGE0_AUTH_FAILED'
+  | 'JUDGE0_RATE_LIMITED'
+  | 'JUDGE0_DNS_FAILED'
+  | 'JUDGE0_CONNECTION_REFUSED'
+  | 'JUDGE0_TIMEOUT'
+  | 'JUDGE0_UPSTREAM_ERROR'
+  | 'JUDGE0_SUBMISSION_REJECTED'
+  | 'JUDGE0_POLLING_FAILED';
+
 @Injectable()
 export class Judge0ClientService {
   private readonly logger = new Logger(Judge0ClientService.name);
   private readonly judge0Url: string;
   private readonly judge0AuthToken: string;
   private readonly judge0ApiKey: string;
+  private readonly judge0ApiHost: string;
   private readonly maxConcurrent: number;
   private readonly maxQueued: number;
   private activeExecutions = 0;
@@ -43,14 +56,38 @@ export class Judge0ClientService {
       process.env.JUDGE0_API_KEY ||
       ''
     ).trim();
+    const configuredHost = (
+      this.configService.get<string>('JUDGE0_API_HOST') ||
+      process.env.JUDGE0_API_HOST ||
+      ''
+    ).trim();
+    this.judge0ApiHost = configuredHost || this.extractHost(this.judge0Url);
     this.maxConcurrent = Math.max(1, Number(process.env.JUDGE0_MAX_CONCURRENT || 4));
     this.maxQueued = Math.max(1, Number(process.env.JUDGE0_MAX_QUEUE || 80));
 
     if (isProd && this.isInvalidProductionJudge0Url(this.judge0Url)) {
       this.logger.error(
-        'JUDGE0_API_URL is missing or points to localhost in production. Code execution will fail closed with HTTP 503.',
+        JSON.stringify({
+          event: 'JUDGE0_STARTUP_CONFIG_ERROR',
+          code: 'JUDGE0_CONFIG_MISSING',
+          host: this.getSanitizedHost(),
+          message: 'JUDGE0_API_URL is missing, invalid, or points to loopback in production.',
+        }),
       );
     }
+  }
+
+  private extractHost(url: string): string {
+    if (!url) return '';
+    try {
+      return new URL(url).hostname;
+    } catch {
+      return '';
+    }
+  }
+
+  private getSanitizedHost(): string {
+    return this.extractHost(this.judge0Url) || 'unconfigured';
   }
 
   private isProduction(): boolean {
@@ -74,21 +111,68 @@ export class Judge0ClientService {
     }
     if (this.judge0ApiKey) {
       headers['X-RapidAPI-Key'] = this.judge0ApiKey;
-      if (this.judge0Url.includes('rapidapi.com')) {
+      if (this.judge0ApiHost) {
+        headers['X-RapidAPI-Host'] = this.judge0ApiHost;
+      } else if (this.judge0Url.includes('rapidapi.com')) {
         headers['X-RapidAPI-Host'] = 'judge0-ce.p.rapidapi.com';
       }
     }
     return headers;
   }
 
+  private classifyNetworkError(err: any): Judge0DiagnosticCode {
+    const errCode = String(err?.cause?.code || err?.code || '').toUpperCase();
+    const errMsg = String(err?.message || '').toLowerCase();
+
+    if (err?.name === 'AbortError' || errCode === 'ETIMEDOUT' || errCode === 'UND_ERR_CONNECT_TIMEOUT' || errMsg.includes('timed out')) {
+      return 'JUDGE0_TIMEOUT';
+    }
+    if (errCode === 'ENOTFOUND' || errCode === 'EAI_AGAIN' || errMsg.includes('enotfound') || errMsg.includes('could not be resolved')) {
+      return 'JUDGE0_DNS_FAILED';
+    }
+    if (errCode === 'ECONNREFUSED' || errMsg.includes('econnrefused')) {
+      return 'JUDGE0_CONNECTION_REFUSED';
+    }
+    return 'JUDGE0_UPSTREAM_ERROR';
+  }
+
+  private throwDiagnosticError(
+    code: Judge0DiagnosticCode,
+    correlationId: string,
+    details: { phase: string; httpStatus?: number; reason?: string },
+  ): never {
+    this.logger.error(
+      JSON.stringify({
+        event: 'JUDGE0_EXECUTION_FAILURE',
+        correlationId,
+        code,
+        host: this.getSanitizedHost(),
+        phase: details.phase,
+        ...(details.httpStatus ? { httpStatus: details.httpStatus } : {}),
+        ...(details.reason ? { reason: details.reason.slice(0, 200) } : {}),
+      }),
+    );
+
+    if (code === 'JUDGE0_SUBMISSION_REJECTED') {
+      throw new BadRequestException(
+        `Code execution request was rejected by the sandbox. (Ref: ${correlationId})`,
+      );
+    }
+
+    throw new ServiceUnavailableException(
+      `Code execution service is temporarily unavailable. Please try again later. (Ref: ${correlationId})`,
+    );
+  }
+
   /**
    * Check connection and health of Judge0 CE
    */
-  async getHealth(): Promise<{ status: string; judge0Url: string; details?: any }> {
+  async getHealth(): Promise<{ status: string; judge0Url: string; diagnosticCode?: Judge0DiagnosticCode; details?: any }> {
     if (this.isProduction() && this.isInvalidProductionJudge0Url(this.judge0Url)) {
-      return { status: 'unconfigured', judge0Url: 'unconfigured' };
+      return { status: 'unconfigured', judge0Url: 'unconfigured', diagnosticCode: 'JUDGE0_CONFIG_MISSING' };
     }
 
+    const correlationId = `j0-${randomUUID().slice(0, 8)}`;
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 3000);
@@ -101,14 +185,40 @@ export class Judge0ClientService {
 
       if (res.ok) {
         const data = await res.json().catch(() => ({ version: '1.13.1' }));
-        return { status: 'healthy', judge0Url: this.judge0Url, details: data };
+        return { status: 'healthy', judge0Url: this.getSanitizedHost(), details: data };
       }
-      return { status: 'unhealthy', judge0Url: this.judge0Url };
+
+      const diagnosticCode: Judge0DiagnosticCode =
+        res.status === 401 || res.status === 403
+          ? 'JUDGE0_AUTH_FAILED'
+          : res.status === 429
+          ? 'JUDGE0_RATE_LIMITED'
+          : 'JUDGE0_UPSTREAM_ERROR';
+      this.logger.warn(
+        JSON.stringify({
+          event: 'JUDGE0_HEALTH_CHECK_FAILED',
+          correlationId,
+          code: diagnosticCode,
+          host: this.getSanitizedHost(),
+          httpStatus: res.status,
+        }),
+      );
+      return { status: 'unhealthy', judge0Url: this.getSanitizedHost(), diagnosticCode };
     } catch (err: any) {
-      this.logger.warn(`Judge0 CE not reachable at ${this.judge0Url}: ${err.message}`);
+      const diagnosticCode = this.classifyNetworkError(err);
+      this.logger.warn(
+        JSON.stringify({
+          event: 'JUDGE0_HEALTH_CHECK_UNREACHABLE',
+          correlationId,
+          code: diagnosticCode,
+          host: this.getSanitizedHost(),
+          reason: String(err?.cause?.code || err?.message || 'unknown').slice(0, 150),
+        }),
+      );
       return {
         status: 'unreachable',
-        judge0Url: this.judge0Url || 'unconfigured',
+        judge0Url: this.getSanitizedHost(),
+        diagnosticCode,
       };
     }
   }
@@ -200,10 +310,13 @@ export class Judge0ClientService {
     cpuTimeLimit: number = EXECUTION_LIMITS.DEFAULT_CPU_TIME_LIMIT_SECONDS,
     memoryLimitKb: number = EXECUTION_LIMITS.DEFAULT_MEMORY_LIMIT_KB,
   ): Promise<Judge0SubmissionResponse> {
+    const correlationId = `j0-${randomUUID().slice(0, 8)}`;
+
     if (this.isProduction() && this.isInvalidProductionJudge0Url(this.judge0Url)) {
-      throw new ServiceUnavailableException(
-        'Judge0 CE sandboxed code execution service is not configured for production.',
-      );
+      this.throwDiagnosticError('JUDGE0_CONFIG_MISSING', correlationId, {
+        phase: 'config',
+        reason: 'JUDGE0_API_URL is missing, invalid, or loopback in production',
+      });
     }
 
     const wallTimeLimit = EXECUTION_LIMITS.DEFAULT_WALL_TIME_LIMIT_SECONDS;
@@ -225,38 +338,49 @@ export class Judge0ClientService {
       const submitController = new AbortController();
       const submitTimeout = setTimeout(() => submitController.abort(), httpTimeoutMs);
 
-      const submitRes = await fetch(
-        `${this.judge0Url}/submissions?base64_encoded=false&wait=true`,
-        {
-          method: 'POST',
-          headers: this.getJudge0Headers({ 'Content-Type': 'application/json' }),
-          body: JSON.stringify(payload),
-          signal: submitController.signal,
-        },
-      );
-      clearTimeout(submitTimeout);
+      let submitRes: Response;
+      try {
+        submitRes = await fetch(
+          `${this.judge0Url}/submissions?base64_encoded=false&wait=true`,
+          {
+            method: 'POST',
+            headers: this.getJudge0Headers({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify(payload),
+            signal: submitController.signal,
+          },
+        );
+      } finally {
+        clearTimeout(submitTimeout);
+      }
 
       if (!submitRes.ok) {
-        const errorText = await submitRes.text();
+        const errorText = await submitRes.text().catch(() => '');
         if (submitRes.status === 401 || submitRes.status === 403) {
-          this.logger.error(`Judge0 authentication failed (HTTP ${submitRes.status}).`);
-          throw new ServiceUnavailableException(
-            'Code execution authentication failed. Please contact competition administrators.',
-          );
+          this.throwDiagnosticError('JUDGE0_AUTH_FAILED', correlationId, {
+            phase: 'submit',
+            httpStatus: submitRes.status,
+            reason: 'Authentication rejected by Judge0/API gateway',
+          });
         }
         if (submitRes.status === 429) {
-          this.logger.warn('Judge0 rate limit exceeded (HTTP 429).');
-          throw new ServiceUnavailableException(
-            'Code execution service is currently rate-limited. Please wait a moment and try again.',
-          );
+          this.throwDiagnosticError('JUDGE0_RATE_LIMITED', correlationId, {
+            phase: 'submit',
+            httpStatus: submitRes.status,
+            reason: 'Upstream Judge0 rate limit exceeded',
+          });
         }
-        this.logger.error(`Judge0 API error ${submitRes.status}: ${errorText}`);
         if (submitRes.status === 400 || submitRes.status === 422) {
-          throw new BadRequestException('Code execution request was rejected by the sandbox.');
+          this.throwDiagnosticError('JUDGE0_SUBMISSION_REJECTED', correlationId, {
+            phase: 'submit',
+            httpStatus: submitRes.status,
+            reason: errorText,
+          });
         }
-        throw new ServiceUnavailableException(
-          'Code execution service is temporarily unavailable. Please try again later.',
-        );
+        this.throwDiagnosticError('JUDGE0_UPSTREAM_ERROR', correlationId, {
+          phase: 'submit',
+          httpStatus: submitRes.status,
+          reason: errorText,
+        });
       }
 
       const submitData = await submitRes.json();
@@ -279,7 +403,10 @@ export class Judge0ClientService {
 
       const token: string | undefined = submitData?.token;
       if (!token) {
-        throw new ServiceUnavailableException('Judge0 did not return a submission token.');
+        this.throwDiagnosticError('JUDGE0_UPSTREAM_ERROR', correlationId, {
+          phase: 'submit',
+          reason: 'Judge0 response did not include a submission token',
+        });
       }
 
       // Bounded fallback polling if Judge0 wait=true returned while still In Queue / Processing
@@ -289,18 +416,31 @@ export class Judge0ClientService {
 
         const pollController = new AbortController();
         const pollTimeout = setTimeout(() => pollController.abort(), 5000);
-        const pollRes = await fetch(
-          `${this.judge0Url}/submissions/${token}?base64_encoded=true`,
-          {
-            headers: this.getJudge0Headers(),
-            signal: pollController.signal,
-          },
-        );
+        let pollRes: Response;
+        try {
+          pollRes = await fetch(
+            `${this.judge0Url}/submissions/${token}?base64_encoded=true`,
+            {
+              headers: this.getJudge0Headers(),
+              signal: pollController.signal,
+            },
+          );
+        } catch (pollErr: any) {
+          clearTimeout(pollTimeout);
+          this.throwDiagnosticError('JUDGE0_POLLING_FAILED', correlationId, {
+            phase: 'poll',
+            reason: String(pollErr?.cause?.code || pollErr?.message || 'Polling request failed'),
+          });
+        }
         clearTimeout(pollTimeout);
 
         if (!pollRes.ok) {
           const errText = await pollRes.text().catch(() => '');
-          throw new ServiceUnavailableException(`Judge0 polling failed (${pollRes.status}): ${errText}`);
+          this.throwDiagnosticError('JUDGE0_POLLING_FAILED', correlationId, {
+            phase: 'poll',
+            httpStatus: pollRes.status,
+            reason: errText,
+          });
         }
 
         const data = await pollRes.json();
@@ -310,33 +450,19 @@ export class Judge0ClientService {
         }
       }
 
-      throw new ServiceUnavailableException(
-        `Judge0 submission ${token} did not finish within bounded polling window (${httpTimeoutMs}ms).`,
-      );
+      this.throwDiagnosticError('JUDGE0_POLLING_FAILED', correlationId, {
+        phase: 'poll',
+        reason: `Bounded polling window (${httpTimeoutMs}ms) exceeded`,
+      });
     } catch (err: any) {
       if (err instanceof BadRequestException || err instanceof ServiceUnavailableException) {
         throw err;
       }
-
-      if (err?.name === 'AbortError') {
-        this.logger.error(`HTTP request to Judge0 timed out at ${this.judge0Url}`);
-        throw new ServiceUnavailableException(
-          'Code execution request timed out while waiting for the execution service. Please try again.',
-        );
-      }
-
-      const causeCode = err?.cause?.code || err?.code;
-      if (causeCode === 'ENOTFOUND' || causeCode === 'EAI_AGAIN' || causeCode === 'ECONNREFUSED' || causeCode === 'ETIMEDOUT') {
-        this.logger.error(`Judge0 CE network/DNS failure (${causeCode}) at ${this.judge0Url}`);
-        throw new ServiceUnavailableException(
-          'Code execution service could not be reached. Please try again later.',
-        );
-      }
-
-      this.logger.error(`Judge0 CE unreachable at ${this.judge0Url}: ${err?.message || err}`);
-      throw new ServiceUnavailableException(
-        'Code execution service is temporarily unavailable. Please try again later.',
-      );
+      const code = this.classifyNetworkError(err);
+      this.throwDiagnosticError(code, correlationId, {
+        phase: 'submit',
+        reason: String(err?.cause?.code || err?.message || 'Network transport failure'),
+      });
     } finally {
       this.releaseExecutionSlot();
     }

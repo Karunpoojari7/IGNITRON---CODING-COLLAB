@@ -41,6 +41,13 @@ services:
         # Note: Set to your deployed Vercel URL (e.g. https://your-project.vercel.app)
       - key: JUDGE0_API_URL
         sync: false
-        # Note: Required external Judge0 CE URL in production (do not use localhost)
+        # Note: Required external Judge0 CE URL in production (do not use localhost or ephemeral trycloudflare.com)
       - key: JUDGE0_AUTH_TOKEN
         sync: false
+        # Note: Required X-Auth-Token for self-hosted Judge0 CE
+      - key: JUDGE0_API_KEY
+        sync: false
+        # Note: Required X-RapidAPI-Key if using RapidAPI Judge0 CE
+      - key: JUDGE0_API_HOST
+        sync: false
+        # Note: Optional X-RapidAPI-Host (auto-derived from JUDGE0_API_URL hostname if omitted)
