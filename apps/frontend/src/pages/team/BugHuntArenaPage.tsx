@@ -176,6 +176,7 @@ export const BugHuntArenaPage: React.FC = () => {
   // Final Submission State
   const [isSubmittingFinal, setIsSubmittingFinal] = useState(false);
   const [showSubmitModal, setShowSubmitModal] = useState(false);
+  const [submitApiError, setSubmitApiError] = useState<string | null>(null);
   const [_finalSubmissionData, setFinalSubmissionData] = useState<any | null>(null);
   const [showBriefingDetails, setShowBriefingDetails] = useState(true);
   const [showUnlockModal, setShowUnlockModal] = useState(false);
@@ -464,6 +465,7 @@ export const BugHuntArenaPage: React.FC = () => {
     try {
       setIsSubmittingFinal(true);
       setShowSubmitModal(false);
+      setSubmitApiError(null);
 
       const res = await questionAndArenaService.submitWorkspaceCode({
         roundNumber: 2,
@@ -480,7 +482,7 @@ export const BugHuntArenaPage: React.FC = () => {
         setArenaState((prev) => (prev ? { ...prev, isSubmitted: true } : prev));
         setActiveStage('results');
       } else {
-        alert(err?.message || 'Final submission failed.');
+        setSubmitApiError(err?.message || 'Final submission failed. Please try again.');
       }
     } finally {
       setIsSubmittingFinal(false);
@@ -584,15 +586,42 @@ export const BugHuntArenaPage: React.FC = () => {
   const getBugLocationForLanguage = useCallback(
     (b: BugHuntIdentifiedBugDto) => {
       const langLoc = b.languageLocations?.[selectedLanguage];
+      const expr = (langLoc?.expression || b.selectedText || '').trim();
+
+      const resolveVerifiedLine = (candidateLine: number | null | undefined): number | null => {
+        if (candidateLine && candidateLine >= 1 && candidateLine <= parsedCodeLines.length) {
+          const lineText = parsedCodeLines[candidateLine - 1]?.lineText || '';
+          if (!expr || lineText.includes(expr)) {
+            return candidateLine;
+          }
+        }
+        if (expr && parsedCodeLines.length > 0) {
+          const matchedLine = parsedCodeLines.find((l) => l.lineText.includes(expr));
+          if (matchedLine) {
+            return matchedLine.lineNumber;
+          }
+        }
+        return candidateLine ?? null;
+      };
+
       if (langLoc) {
-        return { lineNumber: langLoc.lineNumber, expression: langLoc.expression, fromLanguageMap: true };
+        const verifiedLine =
+          resolveVerifiedLine(langLoc.lineNumber) ??
+          (!b.language || b.language.toLowerCase() === selectedLanguage.toLowerCase()
+            ? resolveVerifiedLine(b.lineNumber)
+            : null);
+        return { lineNumber: verifiedLine, expression: langLoc.expression, fromLanguageMap: true };
       }
       if (!b.language || b.language.toLowerCase() === selectedLanguage.toLowerCase()) {
-        return { lineNumber: b.lineNumber ?? null, expression: b.selectedText ?? null, fromLanguageMap: false };
+        return {
+          lineNumber: resolveVerifiedLine(b.lineNumber),
+          expression: b.selectedText ?? null,
+          fromLanguageMap: false,
+        };
       }
       return null;
     },
-    [selectedLanguage],
+    [selectedLanguage, parsedCodeLines],
   );
 
   // Set of identified line numbers for red highlight in the active language
@@ -1387,6 +1416,16 @@ export const BugHuntArenaPage: React.FC = () => {
                     The visible test case is provided to help you understand and verify the expected program behaviour. Passing this example alone does not guarantee full marks. Your final submission will also be evaluated against additional hidden test cases.
                   </p>
                 </div>
+
+                {submitApiError && (
+                  <div className="mb-3 p-3 rounded-xl bg-rose-950/70 border border-rose-500/60 text-xs text-rose-200 flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-bold text-rose-300">Final Submission Failed</div>
+                      <div className="mt-0.5">{submitApiError}</div>
+                    </div>
+                  </div>
+                )}
 
                 {/* Judge0 Execution Terminal Output */}
                 <div className="flex-1 rounded-2xl bg-[#010905] border border-emerald-500/30 flex flex-col overflow-hidden shadow-2xl">

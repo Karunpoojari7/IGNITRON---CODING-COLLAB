@@ -806,7 +806,23 @@ export class ArenaService {
             (isOfficialRound2 && OFFICIAL_ROUND2_LANGUAGE_BUGS[lang as keyof typeof OFFICIAL_ROUND2_LANGUAGE_BUGS]);
           const matched = Array.isArray(langBugs) ? langBugs.find((b: any) => b.key === r.bugKey) : null;
           if (matched) {
-            languageLocations[lang] = { lineNumber: matched.lineNumber, expression: matched.expression };
+            let resolvedLine = matched.lineNumber;
+            const langCode = languageStarterCodes[lang] || '';
+            const expr = (matched.expression || '').trim();
+            if (langCode && expr) {
+              const codeLines = langCode.split('\n');
+              const lineAtStored = resolvedLine ? codeLines[resolvedLine - 1] : undefined;
+              if (!lineAtStored || !lineAtStored.includes(expr)) {
+                const foundIdx = langCode.indexOf(expr);
+                if (foundIdx !== -1) {
+                  resolvedLine = langCode.substring(0, foundIdx).split('\n').length;
+                }
+              }
+            }
+            if (!resolvedLine && lang === activeLang && r.lineNumber) {
+              resolvedLine = r.lineNumber;
+            }
+            languageLocations[lang] = { lineNumber: resolvedLine, expression: matched.expression };
           }
         }
         return {
@@ -897,13 +913,33 @@ export class ArenaService {
       reports.map((r) => {
         const bugDef = plantedBugs.find((b: any) => b.key === r.bugKey);
         const languageLocations: Record<string, { lineNumber: number; expression: string }> = {};
+        const languageStarterCodes = (rubric.languageStarterCodes as Record<string, string>) || {};
         for (const lang of ROUND2_SUPPORTED_LANGUAGES) {
           const langBugs =
             (rubric.languagePlantedBugs && rubric.languagePlantedBugs[lang]) ||
             (isOfficialRound2 && OFFICIAL_ROUND2_LANGUAGE_BUGS[lang]);
           const matched = Array.isArray(langBugs) ? langBugs.find((b: any) => b.key === r.bugKey) : null;
           if (matched) {
-            languageLocations[lang] = { lineNumber: matched.lineNumber, expression: matched.expression };
+            let resolvedLine = matched.lineNumber;
+            const langCode =
+              languageStarterCodes[lang] ||
+              (isOfficialRound2 ? OFFICIAL_ROUND2_LANGUAGE_STARTERS[lang] : '') ||
+              '';
+            const expr = (matched.expression || '').trim();
+            if (langCode && expr) {
+              const codeLines = langCode.split('\n');
+              const lineAtStored = resolvedLine ? codeLines[resolvedLine - 1] : undefined;
+              if (!lineAtStored || !lineAtStored.includes(expr)) {
+                const foundIdx = langCode.indexOf(expr);
+                if (foundIdx !== -1) {
+                  resolvedLine = langCode.substring(0, foundIdx).split('\n').length;
+                }
+              }
+            }
+            if (!resolvedLine && lang === reqLang && r.lineNumber) {
+              resolvedLine = r.lineNumber;
+            }
+            languageLocations[lang] = { lineNumber: resolvedLine, expression: matched.expression };
           }
         }
         return {
