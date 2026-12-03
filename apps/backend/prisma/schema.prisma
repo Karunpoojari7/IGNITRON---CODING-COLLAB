@@ -205,6 +205,8 @@ model TeamRoundProgress {
   startedAt           DateTime?           @map("started_at")
   submittedAt         DateTime?           @map("submitted_at")
   evaluatedAt         DateTime?           @map("evaluated_at")
+  attemptNumber       Int                 @default(1) @map("attempt_number")
+  lastRestartedAt     DateTime?           @map("last_restarted_at")
   createdAt           DateTime            @default(now()) @map("created_at")
   updatedAt           DateTime            @updatedAt @map("updated_at")
 
@@ -240,9 +242,14 @@ model Submission {
   questionId         String?          @map("question_id")
   finalSubmissionKey String?          @unique @map("final_submission_key")
   testCaseResults    Json?            @map("test_case_results")
-  submittedAt      DateTime         @default(now()) @map("submitted_at")
-  evaluatedAt      DateTime?        @map("evaluated_at")
-  createdAt        DateTime         @default(now()) @map("created_at")
+  submittedAt        DateTime         @default(now()) @map("submitted_at")
+  evaluatedAt        DateTime?        @map("evaluated_at")
+  attemptNumber      Int              @default(1) @map("attempt_number")
+  isArchived         Boolean          @default(false) @map("is_archived")
+  excludeFromHistory Boolean          @default(false) @map("exclude_from_history")
+  archivedAt         DateTime?        @map("archived_at")
+  archivedByAdminId  String?          @map("archived_by_admin_id")
+  createdAt          DateTime         @default(now()) @map("created_at")
   updatedAt        DateTime         @updatedAt @map("updated_at")
 
   team        Team              @relation(fields: [teamId], references: [id], onDelete: Restrict)
@@ -255,6 +262,7 @@ model Submission {
   @@index([questionId])
   @@index([submissionStatus])
   @@index([isTestRun])
+  @@index([isArchived])
   @@index([teamId, roundId, isTestRun, questionId], map: "idx_sub_team_round_test_q")
   @@map("submissions")
 }
@@ -515,6 +523,8 @@ model ProctoringIncident {
   idempotencyKey    String?  @unique @map("idempotency_key")
   lockStatusAtEvent String   @default("ACTIVE") @map("lock_status_at_event")
   reviewStatus      String   @default("PENDING") @map("review_status")
+  isArchived        Boolean  @default(false) @map("is_archived")
+  archivedAt        DateTime? @map("archived_at")
   details           Json?    @map("details")
   createdAt         DateTime @default(now()) @map("created_at")
 
@@ -522,6 +532,7 @@ model ProctoringIncident {
   @@index([participantId, roundNumber])
   @@index([teamId, participantId, roundNumber, eventType, createdAt], map: "idx_proc_inc_dedup")
   @@index([sessionId])
+  @@index([isArchived])
   @@index([createdAt])
   @@map("proctoring_incidents")
 }
