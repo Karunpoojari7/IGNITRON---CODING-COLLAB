@@ -503,6 +503,7 @@ export class EventAnalyticsService implements OnModuleInit {
         teamId: teamUser.id,
         roundId: round.id,
         isTestRun: false,
+        isArchived: false,
       },
       orderBy: { submittedAt: 'desc' },
     });
@@ -995,6 +996,7 @@ export class EventAnalyticsService implements OnModuleInit {
         roundId: round.id,
         questionId: question.id,
         isTestRun: false,
+        isArchived: false,
       },
     });
 
@@ -1028,6 +1030,7 @@ export class EventAnalyticsService implements OnModuleInit {
           submissionStatus: finalStatus,
           score: awardedScore,
           isTestRun: false,
+          attemptNumber: progress.attemptNumber || 1,
           finalSubmissionKey: `${teamUser.id}:${round.id}:${question.id}`,
           testCaseResults: testResults as any,
           submittedAt: now,
@@ -1167,6 +1170,7 @@ export class EventAnalyticsService implements OnModuleInit {
         roundId: round.id,
         questionId: { in: caseQuestions.map((q) => q.id) },
         isTestRun: false,
+        isArchived: false,
       },
       select: { id: true, questionId: true },
     });
@@ -1227,6 +1231,7 @@ export class EventAnalyticsService implements OnModuleInit {
             submissionStatus: finalStatus,
             score: awardedScore,
             isTestRun: false,
+            attemptNumber: progress.attemptNumber || 1,
             finalSubmissionKey: `${teamUser.id}:${round.id}:${q.id}`,
             testCaseResults: [
               {
