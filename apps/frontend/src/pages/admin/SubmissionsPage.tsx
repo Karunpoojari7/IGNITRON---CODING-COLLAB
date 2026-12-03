@@ -21,6 +21,7 @@ import {
   Code2,
   Terminal,
   Bug,
+  Download,
 } from 'lucide-react';
 
 export const SubmissionsPage: React.FC = () => {
@@ -50,6 +51,7 @@ export const SubmissionsPage: React.FC = () => {
   const [r3CodeQuality, setR3CodeQuality] = useState<number>(10);
   const [evalFeedback, setEvalFeedback] = useState<string>('');
   const [copiedCode, setCopiedCode] = useState<boolean>(false);
+  const [exportingPdf, setExportingPdf] = useState<boolean>(false);
 
   // MCQ Review Modal state
   const [mcqModalOpen, setMcqModalOpen] = useState<boolean>(false);
@@ -76,6 +78,25 @@ export const SubmissionsPage: React.FC = () => {
   useEffect(() => {
     fetchSubmissions();
   }, [roundFilter, statusFilter]);
+
+  const handleExportPdf = async (teamId: string, teamCode?: string) => {
+    setExportingPdf(true);
+    setFeedback(null);
+    try {
+      await questionAndArenaService.exportTeamSubmissionPdf(teamId, teamCode);
+      setFeedback({
+        type: 'success',
+        message: `Official submission PDF report downloaded for ${teamCode || teamId}.`,
+      });
+    } catch (err: any) {
+      setFeedback({
+        type: 'error',
+        message: err?.message || 'Failed to export submission PDF.',
+      });
+    } finally {
+      setExportingPdf(false);
+    }
+  };
 
   const handleOpenDetail = async (sub: AdminSubmissionListItem) => {
     setDetailLoading(true);
@@ -507,9 +528,23 @@ export const SubmissionsPage: React.FC = () => {
                 )}
               </div>
 
-              <button onClick={() => setGradingModalOpen(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-2">
+                {selectedSubDetail && (
+                  <button
+                    onClick={() =>
+                      handleExportPdf(selectedSubDetail.teamId, selectedSubDetail.teamCode)
+                    }
+                    disabled={exportingPdf}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold transition shadow-2xs cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>{exportingPdf ? 'Generating PDF...' : 'Export PDF'}</span>
+                  </button>
+                )}
+                <button onClick={() => setGradingModalOpen(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             {/* Modal Body */}

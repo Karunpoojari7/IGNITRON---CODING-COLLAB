@@ -1,4 +1,4 @@
-import { apiClient } from './api';
+import { apiClient, API_BASE_URL, getAuthToken } from './api';
 import {
   QuestionDto,
   SanitizedQuestionDto,
@@ -281,6 +281,48 @@ export const questionAndArenaService = {
       }>;
     }>>(`/competition/evaluation/teams/${teamId}/mcq`);
     return res.data;
+  },
+
+  async exportTeamSubmissionPdf(teamId: string, teamCode?: string): Promise<void> {
+    const token = getAuthToken();
+    const headers: Record<string, string> = {};
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+    const res = await fetch(
+      `${API_BASE_URL}/competition/evaluation/teams/${encodeURIComponent(teamId)}/export-pdf`,
+      {
+        method: 'GET',
+        credentials: 'include',
+        headers,
+      },
+    );
+    if (!res.ok) {
+      let msg = `Failed to export submission PDF (${res.status})`;
+      try {
+        const json = await res.json();
+        if (json?.message) msg = json.message;
+      } catch {
+        // Ignore non-JSON error body
+      }
+      throw new Error(msg);
+    }
+
+    const blob = await res.blob();
+    const safeCode = (teamCode || teamId).replace(/[^A-Za-z0-9_-]/g, '_');
+    const fallbackName = `IGNITRON_2K26_Team_${safeCode}_Submission_Report.pdf`;
+    const disposition = res.headers.get('Content-Disposition') || '';
+    const match = disposition.match(/filename="?([^"]+)"?/i);
+    const filename = match?.[1] || fallbackName;
+
+    const url = window.URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.URL.revokeObjectURL(url);
   },
 
   // --------------------------------------------------------------------------
