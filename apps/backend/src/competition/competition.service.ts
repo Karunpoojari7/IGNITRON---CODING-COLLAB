@@ -1327,10 +1327,11 @@ export class CompetitionService implements OnModuleInit {
     }
 
     // Get all teams that participated/were eligible in previous round
-    const prevProgress = await this.prisma.teamRoundProgress.findMany({
+    const prevProgressRaw = await this.prisma.teamRoundProgress.findMany({
       where: {
         roundId: prevRound.id,
         eligibilityStatus: 'ELIGIBLE',
+        team: { isActive: true },
       },
       include: {
         team: {
@@ -1346,6 +1347,56 @@ export class CompetitionService implements OnModuleInit {
         score: 'desc',
       },
     });
+
+    // Deduplicate strictly by stable Team ID so each team appears at most once per round.
+    // If multiple progress rows ever exist for the same teamId, select the authoritative active attempt:
+    // highest attemptNumber -> latest lastRestartedAt -> SUBMITTED/IN_PROGRESS over NOT_STARTED -> latest evaluatedAt/submittedAt/updatedAt -> highest score.
+    // Older attempts with higher scores can never override a newer active/restarted attempt.
+    const statusPriority: Record<string, number> = {
+      SUBMITTED: 3,
+      IN_PROGRESS: 2,
+      NOT_STARTED: 1,
+      DISQUALIFIED: 0,
+    };
+    const isBetterProgress = (candidate: typeof prevProgressRaw[number], current: typeof prevProgressRaw[number]) => {
+      const candAttempt = Number(candidate.attemptNumber ?? 1);
+      const currAttempt = Number(current.attemptNumber ?? 1);
+      if (candAttempt !== currAttempt) return candAttempt > currAttempt;
+
+      const candRestart = candidate.lastRestartedAt ? new Date(candidate.lastRestartedAt).getTime() : 0;
+      const currRestart = current.lastRestartedAt ? new Date(current.lastRestartedAt).getTime() : 0;
+      if (candRestart !== currRestart) return candRestart > currRestart;
+
+      const candStatus = statusPriority[candidate.participationStatus] ?? 0;
+      const currStatus = statusPriority[current.participationStatus] ?? 0;
+      if (candStatus !== currStatus) return candStatus > currStatus;
+
+      const candTime = Math.max(
+        candidate.evaluatedAt ? new Date(candidate.evaluatedAt).getTime() : 0,
+        candidate.submittedAt ? new Date(candidate.submittedAt).getTime() : 0,
+        candidate.updatedAt ? new Date(candidate.updatedAt).getTime() : 0,
+      );
+      const currTime = Math.max(
+        current.evaluatedAt ? new Date(current.evaluatedAt).getTime() : 0,
+        current.submittedAt ? new Date(current.submittedAt).getTime() : 0,
+        current.updatedAt ? new Date(current.updatedAt).getTime() : 0,
+      );
+      if (candTime !== currTime) return candTime > currTime;
+
+      return Number(candidate.score) > Number(current.score);
+    };
+
+    const dedupedByTeamId = new Map<string, typeof prevProgressRaw[number]>();
+    for (const row of prevProgressRaw) {
+      const existing = dedupedByTeamId.get(row.teamId);
+      if (!existing || isBetterProgress(row, existing)) {
+        dedupedByTeamId.set(row.teamId, row);
+      }
+    }
+
+    const prevProgress = Array.from(dedupedByTeamId.values()).sort(
+      (a, b) => Number(b.score) - Number(a.score),
+    );
 
     return prevProgress.map((p, index) => {
       const targetProgress = p.team.roundProgress[0];
@@ -1416,25 +1467,23 @@ export class CompetitionService implements OnModuleInit {
 
     const qualifiedSet = new Set(dto.qualifiedTeamIds);
 
-    // Get all teams from previous round
-    const prevProgress = await this.prisma.teamRoundProgress.findMany({
+    // Get all unique eligible teams from previous round
+    const prevProgressRaw = await this.prisma.teamRoundProgress.findMany({
       where: {
         roundId: prevRound.id,
         eligibilityStatus: 'ELIGIBLE',
+        team: { isActive: true },
       },
       select: { teamId: true },
     });
+    const uniquePrevTeamIds = Array.from(new Set(prevProgressRaw.map((item) => item.teamId)));
 
-    if (prevProgress.length === 0) {
+    if (uniquePrevTeamIds.length === 0) {
       throw new BadRequestException('No eligible teams found in previous round to shortlist');
     }
 
-    const qualifiedIds = prevProgress
-      .filter((item) => qualifiedSet.has(item.teamId))
-      .map((item) => item.teamId);
-    const disqualifiedIds = prevProgress
-      .filter((item) => !qualifiedSet.has(item.teamId))
-      .map((item) => item.teamId);
+    const qualifiedIds = uniquePrevTeamIds.filter((teamId) => qualifiedSet.has(teamId));
+    const disqualifiedIds = uniquePrevTeamIds.filter((teamId) => !qualifiedSet.has(teamId));
 
     const qualifiedCount = qualifiedIds.length;
     const disqualifiedCount = disqualifiedIds.length;
@@ -1454,10 +1503,10 @@ export class CompetitionService implements OnModuleInit {
       }
 
       await tx.teamRoundProgress.createMany({
-        data: prevProgress.map((item) => ({
-          teamId: item.teamId,
+        data: uniquePrevTeamIds.map((teamId) => ({
+          teamId,
           roundId: targetRound.id,
-          eligibilityStatus: qualifiedSet.has(item.teamId) ? 'ELIGIBLE' : 'INELIGIBLE',
+          eligibilityStatus: qualifiedSet.has(teamId) ? 'ELIGIBLE' : 'INELIGIBLE',
           participationStatus: 'NOT_STARTED',
           score: 0,
         })),
@@ -1502,7 +1551,7 @@ export class CompetitionService implements OnModuleInit {
 
     return {
       roundNumber: targetRoundNumber,
-      totalProcessed: prevProgress.length,
+      totalProcessed: uniquePrevTeamIds.length,
       qualifiedCount,
       disqualifiedCount,
       activityLogId: activityLog.id,
