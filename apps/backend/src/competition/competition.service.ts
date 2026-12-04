@@ -1887,10 +1887,10 @@ export class CompetitionService implements OnModuleInit {
         let sc = Number(p.score) || 0;
         if (round.roundNumber === 3) {
           const bd = p.scoreBreakdown as Record<string, any> | null;
-          if (bd?.rubricVersion === '30-30-40' && bd.adminCaseScores && !bd.isDraft) {
-            const c1 = Math.min(30, Math.max(0, Number(bd.adminCaseScores.case1 ?? 0)));
-            const c2 = Math.min(30, Math.max(0, Number(bd.adminCaseScores.case2 ?? 0)));
-            const c3 = Math.min(40, Math.max(0, Number(bd.adminCaseScores.case3 ?? 0)));
+          if (bd?.rubricVersion === '20-25-55' && bd.adminCaseScores && !bd.isDraft) {
+            const c1 = Math.min(20, Math.max(0, Number(bd.adminCaseScores.case1 ?? 0)));
+            const c2 = Math.min(25, Math.max(0, Number(bd.adminCaseScores.case2 ?? 0)));
+            const c3 = Math.min(55, Math.max(0, Number(bd.adminCaseScores.case3 ?? 0)));
             sc = Math.min(100, Math.round((c1 + c2 + c3) * 100) / 100);
           } else {
             sc = Math.min(100, Math.max(0, sc));
@@ -1953,10 +1953,10 @@ export class CompetitionService implements OnModuleInit {
           let sc = Number(p.score) || 0;
           if (p.round.roundNumber === 3) {
             const bd = p.scoreBreakdown as Record<string, any> | null;
-            if (bd?.rubricVersion === '30-30-40' && bd.adminCaseScores && !bd.isDraft) {
-              const c1 = Math.min(30, Math.max(0, Number(bd.adminCaseScores.case1 ?? 0)));
-              const c2 = Math.min(30, Math.max(0, Number(bd.adminCaseScores.case2 ?? 0)));
-              const c3 = Math.min(40, Math.max(0, Number(bd.adminCaseScores.case3 ?? 0)));
+            if (bd?.rubricVersion === '20-25-55' && bd.adminCaseScores && !bd.isDraft) {
+              const c1 = Math.min(20, Math.max(0, Number(bd.adminCaseScores.case1 ?? 0)));
+              const c2 = Math.min(25, Math.max(0, Number(bd.adminCaseScores.case2 ?? 0)));
+              const c3 = Math.min(55, Math.max(0, Number(bd.adminCaseScores.case3 ?? 0)));
               sc = Math.min(100, Math.round((c1 + c2 + c3) * 100) / 100);
             } else {
               sc = Math.min(100, Math.max(0, sc));

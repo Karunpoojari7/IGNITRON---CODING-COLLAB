@@ -677,7 +677,7 @@ export class SubmissionPdfService {
         kvLine('Round 3 Status', r3Progress?.participationStatus || 'IN_PROGRESS');
         kvLine(
           'Case Breakdown',
-          `Case 1: ${(r3Summary.case1Score ?? 0).toFixed(2)} / 30.00  |  Case 2: ${(r3Summary.case2Score ?? 0).toFixed(2)} / 30.00  |  Case 3: ${(r3Summary.case3Score ?? 0).toFixed(2)} / 40.00`,
+          `Case 1: ${(r3Summary.case1Score ?? 0).toFixed(2)} / 20.00  |  Case 2: ${(r3Summary.case2Score ?? 0).toFixed(2)} / 25.00  |  Case 3: ${(r3Summary.case3Score ?? 0).toFixed(2)} / 55.00${r3Summary.needsReview ? '  [Needs Review — ' + r3Summary.rubricVersion + ']' : ''}`,
         );
         kvLine('Round 3 Total Score', `${r3Summary.totalScore.toFixed(2)} / 100.00`);
         kvLine('Submitted At', fmtDate(r3Progress?.submittedAt));
