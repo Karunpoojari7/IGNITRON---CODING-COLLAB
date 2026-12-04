@@ -880,9 +880,9 @@ export const TeamDashboardPage: React.FC = () => {
                       </div>
                     </div>
 
-                    {card.roundNumber === 1 && card.isScorePublished && card.score !== null && card.score !== undefined && (
+                    {card.isScorePublished && card.score !== null && card.score !== undefined && (
                       <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 font-mono font-bold">
-                        Published Round Score: {card.score} pts
+                        Published Round Score: {card.score} / {card.maximumMarks} pts
                       </div>
                     )}
                   </div>
