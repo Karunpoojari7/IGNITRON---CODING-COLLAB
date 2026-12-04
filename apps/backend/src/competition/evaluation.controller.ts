@@ -23,17 +23,17 @@ import { SubmissionPdfService } from './submission-pdf.service';
 export class GradeRound3TeamInputDto {
   @IsNumber()
   @Min(0)
-  @Max(30)
+  @Max(20)
   case1Score!: number;
 
   @IsNumber()
   @Min(0)
-  @Max(30)
+  @Max(25)
   case2Score!: number;
 
   @IsNumber()
   @Min(0)
-  @Max(40)
+  @Max(55)
   case3Score!: number;
 
   @IsOptional()
@@ -125,7 +125,7 @@ export class EvaluationController {
   }
 
   /**
-   * Admin: List Round 3 teams (1 row per team with Case 1/30, Case 2/30, Case 3/40, Total/100)
+   * Admin: List Round 3 teams (1 row per team with Case 1/20, Case 2/25, Case 3/55, Total/100)
    */
   @Get('round3/teams')
   async listRound3Teams(
@@ -146,7 +146,7 @@ export class EvaluationController {
   }
 
   /**
-   * Admin: Grade or save draft evaluation for a team's Round 3 (30 + 30 + 40 = 100)
+   * Admin: Grade or save draft evaluation for a team's Round 3 (20 + 25 + 55 = 100)
    */
   @Post('round3/teams/:teamId/grade')
   @HttpCode(HttpStatus.OK)

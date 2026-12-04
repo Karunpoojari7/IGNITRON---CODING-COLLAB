@@ -642,9 +642,15 @@ export class EvaluationService {
       const latestEval = latestEvalByTeam.get(prog.teamId);
 
       const distinctSubmittedQs = new Set(teamSubs.map((s) => s.questionId).filter(Boolean)).size;
-      const hasAdminFinal = Boolean(breakdown.rubricVersion === ROUND3_RUBRIC_VERSION && breakdown.adminCaseScores && !breakdown.isDraft);
-      const hasAdminDraft = Boolean(breakdown.rubricVersion === ROUND3_RUBRIC_VERSION && breakdown.isDraft);
-      const isLegacyFinalized = summary.rubricVersion === 'legacy-20-25-55' || summary.rubricVersion === 'legacy-6';
+      const hasAdminFinal = Boolean(
+        summary.rubricVersion === ROUND3_RUBRIC_VERSION &&
+        !summary.isDraft &&
+        (breakdown.adminCaseScores || breakdown.case1Criteria || breakdown.case2Criteria || breakdown.case3Criteria || breakdown.case1Score !== undefined || breakdown.case2Score !== undefined || breakdown.case3Score !== undefined),
+      );
+      const hasAdminDraft = Boolean(breakdown.isDraft);
+      const isLegacyFinalized =
+        (summary.rubricVersion === 'interim-30-30-40' && !breakdown.isDraft) ||
+        summary.rubricVersion === 'legacy-6';
 
       let status: Round3TeamSummaryDto['status'] = 'NOT_SUBMITTED';
       if (hasAdminFinal || isLegacyFinalized) {
@@ -667,16 +673,17 @@ export class EvaluationService {
         teamCode: prog.team.teamCode,
         institution: prog.team.institution,
         case1Score: summary.case1Score,
-        case1Max: 30,
+        case1Max: 20,
         case2Score: summary.case2Score,
-        case2Max: 30,
+        case2Max: 25,
         case3Score: summary.case3Score,
-        case3Max: 40,
+        case3Max: 55,
         totalScore: summary.totalScore,
         maxScore: 100,
         status,
         isDraft: summary.isDraft,
         rubricVersion: summary.rubricVersion,
+        needsReview: summary.needsReview,
         submittedCount: distinctSubmittedQs,
         totalQuestions: questions.length || 6,
         archivedAttemptsCount: archivedCountByTeam.get(prog.teamId) || 0,
@@ -771,7 +778,7 @@ export class EvaluationService {
       return {
         caseNumber: caseNum,
         caseTitle: ROUND3_CASE_TITLES[caseNum],
-        maxMarks: ROUND3_CASE_MAX_MARKS[caseNum] as 30 | 40,
+        maxMarks: ROUND3_CASE_MAX_MARKS[caseNum] as 20 | 25 | 55,
         score: caseScore,
         questions: caseQuestions,
       };
@@ -779,9 +786,16 @@ export class EvaluationService {
 
     const draftCases = breakdown.isDraft && breakdown.adminCaseScores ? breakdown.adminCaseScores : null;
     const distinctSubmittedQs = subByQuestionId.size;
-    const isLegacyFinalized = summary.rubricVersion === 'legacy-20-25-55' || summary.rubricVersion === 'legacy-6';
+    const hasFinal20_25_55 = Boolean(
+      summary.rubricVersion === ROUND3_RUBRIC_VERSION &&
+      !summary.isDraft &&
+      (breakdown.adminCaseScores || breakdown.case1Criteria || breakdown.case2Criteria || breakdown.case3Criteria || breakdown.case1Score !== undefined || breakdown.case2Score !== undefined || breakdown.case3Score !== undefined),
+    );
+    const isLegacyFinalized =
+      (summary.rubricVersion === 'interim-30-30-40' && !breakdown.isDraft) ||
+      summary.rubricVersion === 'legacy-6';
     let status: Round3TeamDetailDto['status'] = 'NOT_SUBMITTED';
-    if ((breakdown.rubricVersion === ROUND3_RUBRIC_VERSION && breakdown.adminCaseScores && !breakdown.isDraft) || isLegacyFinalized) {
+    if (hasFinal20_25_55 || isLegacyFinalized) {
       status = 'EVALUATED';
     } else if (breakdown.isDraft) {
       status = 'DRAFT';
@@ -804,6 +818,7 @@ export class EvaluationService {
       draftCase3Score: draftCases?.case3 ?? null,
       isDraft: summary.isDraft,
       rubricVersion: summary.rubricVersion,
+      needsReview: summary.needsReview,
       status,
       feedback: latestEval?.feedback || breakdown.feedback || null,
       evaluatorName: latestEval?.evaluator?.fullName || null,
@@ -838,18 +853,18 @@ export class EvaluationService {
     const c3 = Number(dto.case3Score);
 
     if (
-      !Number.isFinite(c1) || c1 < 0 || c1 > 30 ||
-      !Number.isFinite(c2) || c2 < 0 || c2 > 30 ||
-      !Number.isFinite(c3) || c3 < 0 || c3 > 40
+      !Number.isFinite(c1) || c1 < 0 || c1 > 20 ||
+      !Number.isFinite(c2) || c2 < 0 || c2 > 25 ||
+      !Number.isFinite(c3) || c3 < 0 || c3 > 55
     ) {
       throw new BadRequestException(
-        'Invalid Round 3 case marks. Allowed ranges: Case 1 (0–30), Case 2 (0–30), Case 3 (0–40).',
+        'Invalid Round 3 case marks. Allowed ranges: Case 1 (0–20), Case 2 (0–25), Case 3 (0–55).',
       );
     }
 
-    const case1Score = clampScore(c1, 30);
-    const case2Score = clampScore(c2, 30);
-    const case3Score = clampScore(c3, 40);
+    const case1Score = clampScore(c1, 20);
+    const case2Score = clampScore(c2, 25);
+    const case3Score = clampScore(c3, 55);
     const totalScore = clampScore(case1Score + case2Score + case3Score, 100);
     const finalize = dto.finalize !== false;
     const now = new Date();
@@ -934,7 +949,7 @@ export class EvaluationService {
         actorType: 'ADMIN',
         actorId: evaluatorId,
         action: finalize ? 'GRADE_ROUND3_TEAM_FINAL' : 'GRADE_ROUND3_TEAM_DRAFT',
-        description: `${finalize ? 'Finalized' : 'Saved draft'} Round 3 evaluation for "${team.teamName}" (${case1Score}/30 + ${case2Score}/30 + ${case3Score}/40 = ${totalScore}/100).`,
+        description: `${finalize ? 'Finalized' : 'Saved draft'} Round 3 evaluation for "${team.teamName}" (${case1Score}/20 + ${case2Score}/25 + ${case3Score}/55 = ${totalScore}/100).`,
         metadata: { teamId, case1Score, case2Score, case3Score, totalScore, finalize, rubricVersion: ROUND3_RUBRIC_VERSION },
       },
     });
