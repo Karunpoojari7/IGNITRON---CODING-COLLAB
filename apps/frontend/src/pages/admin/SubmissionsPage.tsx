@@ -4,6 +4,8 @@ import {
   AdminSubmissionListItem,
   AdminSubmissionDetailDto,
   GradeSubmissionDto,
+  Round3TeamSummaryDto,
+  Round3TeamDetailDto,
 } from '@ignitron/shared';
 import {
   FileCheck2,
@@ -58,20 +60,83 @@ export const SubmissionsPage: React.FC = () => {
   const [mcqReviewData, setMcqReviewData] = useState<any>(null);
   const [mcqLoading, setMcqLoading] = useState<boolean>(false);
 
+  // Round 3 Team-Level Table & Evaluation Modal state (30 + 30 + 40 = 100)
+  const [r3Teams, setR3Teams] = useState<Round3TeamSummaryDto[]>([]);
+  const [r3ModalOpen, setR3ModalOpen] = useState<boolean>(false);
+  const [r3Detail, setR3Detail] = useState<Round3TeamDetailDto | null>(null);
+  const [r3DetailLoading, setR3DetailLoading] = useState<boolean>(false);
+  const [r3LeftTab, setR3LeftTab] = useState<'cases' | 'archived'>('cases');
+  const [r3Case1, setR3Case1] = useState<number>(0);
+  const [r3Case2, setR3Case2] = useState<number>(0);
+  const [r3Case3, setR3Case3] = useState<number>(0);
+  const [r3Feedback, setR3Feedback] = useState<string>('');
+  const [r3Saving, setR3Saving] = useState<boolean>(false);
+
   const fetchSubmissions = async () => {
     setLoading(true);
     try {
-      const rNum = roundFilter !== 'all' ? parseInt(roundFilter, 10) : undefined;
-      const status = statusFilter !== 'all' ? statusFilter : undefined;
-      const data = await questionAndArenaService.listSubmissions({
-        roundNumber: rNum,
-        status,
-      });
-      setSubmissions(data);
+      if (roundFilter === '3') {
+        const data = await questionAndArenaService.listRound3Teams({
+          search: searchQuery || undefined,
+          status: statusFilter !== 'all' ? statusFilter : undefined,
+        });
+        setR3Teams(data);
+      } else {
+        const rNum = roundFilter !== 'all' ? parseInt(roundFilter, 10) : undefined;
+        const status = statusFilter !== 'all' ? statusFilter : undefined;
+        const data = await questionAndArenaService.listSubmissions({
+          roundNumber: rNum,
+          status,
+        });
+        setSubmissions(data);
+      }
     } catch (err: any) {
       setFeedback({ type: 'error', message: err?.message || 'Failed to fetch submissions.' });
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleOpenR3TeamDetail = async (teamId: string) => {
+    setR3ModalOpen(true);
+    setR3DetailLoading(true);
+    setR3LeftTab('cases');
+    try {
+      const detail = await questionAndArenaService.getRound3TeamDetail(teamId);
+      setR3Detail(detail);
+      setR3Case1(detail.isDraft && detail.draftCase1Score != null ? detail.draftCase1Score : (detail.case1Score ?? 0));
+      setR3Case2(detail.isDraft && detail.draftCase2Score != null ? detail.draftCase2Score : (detail.case2Score ?? 0));
+      setR3Case3(detail.isDraft && detail.draftCase3Score != null ? detail.draftCase3Score : (detail.case3Score ?? 0));
+      setR3Feedback(detail.feedback || '');
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err?.message || 'Failed to load Round 3 team details.' });
+      setR3ModalOpen(false);
+    } finally {
+      setR3DetailLoading(false);
+    }
+  };
+
+  const handleSaveR3Grade = async (finalize: boolean) => {
+    if (!r3Detail) return;
+    setR3Saving(true);
+    try {
+      const res = await questionAndArenaService.gradeRound3Team(r3Detail.teamId, {
+        case1Score: Math.min(30, Math.max(0, Number(r3Case1) || 0)),
+        case2Score: Math.min(30, Math.max(0, Number(r3Case2) || 0)),
+        case3Score: Math.min(40, Math.max(0, Number(r3Case3) || 0)),
+        feedback: r3Feedback.trim() || undefined,
+        finalize,
+      });
+      setFeedback({
+        type: 'success',
+        message: `${finalize ? 'Finalized' : 'Saved draft'} Round 3 score for ${r3Detail.teamName}: ${res.totalScore}/100.`,
+      });
+      setR3ModalOpen(false);
+      await fetchSubmissions();
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err?.message || 'Failed to save Round 3 evaluation.' });
+    } finally {
+      setR3Saving(false);
     }
   };
 
@@ -338,10 +403,21 @@ export const SubmissionsPage: React.FC = () => {
                 className="px-3 py-2 border border-slate-200 rounded-lg text-xs bg-white text-slate-700 font-medium"
               >
                 <option value="all">All Statuses</option>
-                <option value="EVALUATED">Submitted & Evaluated</option>
-                <option value="PENDING">Pending Evaluation</option>
-                <option value="TIMEOUT_FINALIZED">Timeout Finalized</option>
-                <option value="NO_SUBMISSION">No Submission</option>
+                {roundFilter === '3' ? (
+                  <>
+                    <option value="EVALUATED">Evaluated</option>
+                    <option value="DRAFT">Draft / Partial</option>
+                    <option value="SUBMITTED">Submitted</option>
+                    <option value="NOT_SUBMITTED">Not Submitted</option>
+                  </>
+                ) : (
+                  <>
+                    <option value="EVALUATED">Submitted & Evaluated</option>
+                    <option value="PENDING">Pending Evaluation</option>
+                    <option value="TIMEOUT_FINALIZED">Timeout Finalized</option>
+                    <option value="NO_SUBMISSION">No Submission</option>
+                  </>
+                )}
               </select>
             </div>
           </div>
@@ -353,6 +429,143 @@ export const SubmissionsPage: React.FC = () => {
             <RefreshCw className="w-7 h-7 animate-spin mx-auto mb-2 text-emerald-600" />
             <p className="text-xs">Loading tournament submissions...</p>
           </div>
+        ) : roundFilter === '3' ? (
+          (() => {
+            const qLower = searchQuery.trim().toLowerCase();
+            const filteredR3 = r3Teams.filter((t) => {
+              if (qLower && !t.teamName.toLowerCase().includes(qLower) && !t.teamCode.toLowerCase().includes(qLower) && !(t.institution || '').toLowerCase().includes(qLower)) {
+                return false;
+              }
+              if (statusFilter !== 'all' && t.status !== statusFilter) {
+                return false;
+              }
+              return true;
+            });
+
+            if (filteredR3.length === 0) {
+              return (
+                <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center space-y-3">
+                  <FileCheck2 className="w-10 h-10 text-slate-300 mx-auto" />
+                  <h3 className="text-sm font-bold text-slate-800">No Round 3 teams found</h3>
+                  <p className="text-xs text-slate-500 max-w-sm mx-auto">
+                    Eligible Round 3 teams will appear here once shortlisted, aggregated as one row per team (Case 1 / 30 + Case 2 / 30 + Case 3 / 40 = 100).
+                  </p>
+                </div>
+              );
+            }
+
+            return (
+              <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+                <div className="px-4 py-2.5 bg-emerald-50/70 border-b border-emerald-200/70 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-950">
+                  <span>
+                    <strong>Round 3 Team-Level Evaluation:</strong> Case 1 (30) + Case 2 (30) + Case 3 (40) = <strong>100 Marks</strong> ({filteredR3.length} teams)
+                  </span>
+                  <span className="font-mono text-[11px] text-emerald-800">Rubric: 30-30-40</span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50/60 text-slate-600 font-bold">
+                        <th className="py-3 px-4">Team</th>
+                        <th className="py-3 px-4">Case 1 / 30</th>
+                        <th className="py-3 px-4">Case 2 / 30</th>
+                        <th className="py-3 px-4">Case 3 / 40</th>
+                        <th className="py-3 px-4">Total / 100</th>
+                        <th className="py-3 px-4">Status</th>
+                        <th className="py-3 px-4 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredR3.map((team) => (
+                        <tr key={team.teamId} className="hover:bg-slate-50/80 transition">
+                          <td className="py-3.5 px-4">
+                            <div className="font-bold text-emerald-950">{team.teamName}</div>
+                            <div className="text-[11px] font-mono text-slate-500">
+                              {team.teamCode} {team.institution ? `• ${team.institution}` : ''}
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-4 font-mono">
+                            {team.case1Score !== null ? (
+                              <span className="font-bold text-slate-900">{team.case1Score} / 30</span>
+                            ) : (
+                              <span className="text-slate-400">Pending</span>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-4 font-mono">
+                            {team.case2Score !== null ? (
+                              <span className="font-bold text-slate-900">{team.case2Score} / 30</span>
+                            ) : (
+                              <span className="text-slate-400">Pending</span>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-4 font-mono">
+                            {team.case3Score !== null ? (
+                              <span className="font-bold text-slate-900">{team.case3Score} / 40</span>
+                            ) : (
+                              <span className="text-slate-400">Pending</span>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-4 font-mono">
+                            <span className="font-black text-emerald-900 text-sm">{team.totalScore}</span>
+                            <span className="text-slate-400"> / 100</span>
+                            {team.isDraft && (
+                              <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-bold uppercase">
+                                Draft
+                              </span>
+                            )}
+                            {team.rubricVersion && team.rubricVersion !== '30-30-40' && (
+                              <span className="ml-1.5 px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 text-[9px] font-bold uppercase">
+                                {team.rubricVersion}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-4">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                                team.status === 'EVALUATED'
+                                  ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                                  : team.status === 'DRAFT'
+                                  ? 'bg-amber-100 text-amber-800 border-amber-200'
+                                  : team.status === 'SUBMITTED'
+                                  ? 'bg-sky-100 text-sky-800 border-sky-200'
+                                  : 'bg-slate-100 text-slate-600 border-slate-200'
+                              }`}
+                            >
+                              {team.status === 'EVALUATED'
+                                ? 'Evaluated'
+                                : team.status === 'DRAFT'
+                                ? 'Draft'
+                                : team.status === 'SUBMITTED'
+                                ? 'Submitted'
+                                : 'Not Submitted'}
+                            </span>
+                          </td>
+                          <td className="py-3.5 px-4 text-right space-x-2 whitespace-nowrap">
+                            <button
+                              onClick={() => handleOpenR3TeamDetail(team.teamId)}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs transition cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>View Details</span>
+                            </button>
+                            <button
+                              onClick={() => handleExportPdf(team.teamId, team.teamCode)}
+                              disabled={exportingPdf}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold text-xs transition cursor-pointer disabled:opacity-50"
+                              title="Export Team PDF Report"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>PDF</span>
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })()
         ) : filteredSubmissions.length === 0 ? (
           <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center space-y-3">
             <FileCheck2 className="w-10 h-10 text-slate-300 mx-auto" />
@@ -1128,6 +1341,242 @@ export const SubmissionsPage: React.FC = () => {
                       )}
                     </div>
                   ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+      {/* ROUND 3 TEAM-LEVEL EVALUATION MODAL (30 + 30 + 40 = 100) */}
+      {r3ModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl max-w-6xl w-full border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
+            <div className="flex items-center justify-between px-6 py-4 bg-slate-50 border-b border-slate-200">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="px-2.5 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-100 text-emerald-800">
+                    ROUND 3 • 30 + 30 + 40 = 100 MARKS
+                  </span>
+                  {r3Detail?.isDraft && (
+                    <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800">
+                      DRAFT SAVED
+                    </span>
+                  )}
+                </div>
+                <h2 className="text-base font-bold text-slate-900 mt-1">
+                  {r3Detail ? `${r3Detail.teamName} (${r3Detail.teamCode})` : 'Loading Round 3 Team Evaluation...'}
+                </h2>
+              </div>
+              <button onClick={() => setR3ModalOpen(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {r3DetailLoading || !r3Detail ? (
+              <div className="py-20 text-center text-slate-400">
+                <RefreshCw className="w-6 h-6 animate-spin mx-auto mb-2 text-emerald-600" />
+                <p className="text-xs">Loading Round 3 team cases and question evidence...</p>
+              </div>
+            ) : (
+              <div className="flex-1 overflow-y-auto grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 min-h-0">
+                {/* Left Column: Case 1, Case 2, Case 3 & Question Evidence */}
+                <div className="lg:col-span-7 flex flex-col bg-slate-900 text-slate-200 overflow-hidden">
+                  <div className="flex items-center justify-between px-4 py-2.5 bg-slate-950 border-b border-slate-800 text-xs">
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setR3LeftTab('cases')}
+                        className={`px-3 py-1 rounded-lg font-medium transition cursor-pointer ${
+                          r3LeftTab === 'cases' ? 'bg-slate-800 text-emerald-400 font-bold' : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        Cases &amp; Questions (3 / 6)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setR3LeftTab('archived')}
+                        className={`px-3 py-1 rounded-lg font-medium transition cursor-pointer ${
+                          r3LeftTab === 'archived' ? 'bg-slate-800 text-amber-400 font-bold' : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        Archived Attempts ({r3Detail.archivedAttempts.length})
+                      </button>
+                    </div>
+                    <span className="font-mono text-[10px] text-slate-400">
+                      Rubric: {r3Detail.rubricVersion}
+                    </span>
+                  </div>
+
+                  <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+                    {r3LeftTab === 'cases' ? (
+                      r3Detail.cases.map((c) => (
+                        <div key={c.caseNumber} className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 space-y-3">
+                          <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+                            <div>
+                              <span className="text-[10px] font-mono uppercase text-emerald-400 font-bold">
+                                CASE {c.caseNumber} — {c.maxMarks} MARKS
+                              </span>
+                              <div className="text-sm font-bold text-white">{c.caseTitle}</div>
+                            </div>
+                            <span className="font-mono font-bold text-emerald-300 bg-emerald-950/60 border border-emerald-700/50 px-2.5 py-1 rounded-lg">
+                              {c.score !== null ? `${c.score} / ${c.maxMarks}` : `Pending / ${c.maxMarks}`}
+                            </span>
+                          </div>
+
+                          <div className="space-y-2.5">
+                            {c.questions.map((q) => (
+                              <div key={q.questionId} className="p-3 rounded-lg bg-slate-900 border border-slate-800 space-y-1.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-bold text-slate-100">{q.title}</span>
+                                  <span className="font-mono text-[11px] text-slate-300 shrink-0">
+                                    {q.score !== null ? `${q.score} / ${q.maxMarks}` : `Not Submitted / ${q.maxMarks}`}
+                                  </span>
+                                </div>
+                                {q.sourceCode ? (
+                                  <pre className="p-2 bg-black/60 rounded font-mono text-[11px] text-emerald-200 overflow-x-auto whitespace-pre-wrap">
+                                    {q.sourceCode}
+                                  </pre>
+                                ) : (
+                                  <div className="text-[11px] text-slate-500 italic">No submission recorded for this question.</div>
+                                )}
+                                {q.stdout && (
+                                  <div className="text-[11px] font-mono text-slate-300">
+                                    <span className="text-slate-500">Output: </span>{q.stdout}
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ))
+                    ) : r3Detail.archivedAttempts.length === 0 ? (
+                      <div className="py-12 text-center text-slate-500 text-xs">
+                        No archived Round 3 attempts recorded for this team.
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {r3Detail.archivedAttempts.map((a) => (
+                          <div key={a.submissionId} className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between">
+                            <div>
+                              <div className="font-bold text-slate-200">
+                                Attempt #{a.attemptNumber} • Case {a.caseNumber ?? '?'} — {a.questionTitle}
+                              </div>
+                              <div className="text-[10px] text-slate-400">
+                                Submitted {new Date(a.submittedAt).toLocaleString()} • {a.submissionStatus}
+                              </div>
+                            </div>
+                            <span className="font-mono font-bold text-amber-300">
+                              {a.score !== null && a.score !== undefined ? `${a.score} pts` : 'N/A'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Right Column: Case-Level Grading Form (30 + 30 + 40 = 100) */}
+                <div className="lg:col-span-5 p-5 space-y-4 bg-white overflow-y-auto text-xs">
+                  <div className="border-b border-slate-100 pb-2">
+                    <h3 className="font-bold text-slate-900 text-sm">Round 3 Case-Level Evaluation</h3>
+                    <p className="text-[11px] text-slate-500">
+                      Authoritative case maximums: Case 1 (30) + Case 2 (30) + Case 3 (40) = 100 Marks.
+                    </p>
+                  </div>
+
+                  <div className="space-y-3 p-3.5 rounded-xl border border-emerald-100 bg-emerald-50/40">
+                    <div>
+                      <div className="flex justify-between font-bold text-slate-800 mb-1">
+                        <span>Case 1 — Participant Performance Analysis</span>
+                        <span className="font-mono text-emerald-800">{r3Case1} / 30</span>
+                      </div>
+                      <input
+                        type="number"
+                        min={0}
+                        max={30}
+                        step={0.5}
+                        value={r3Case1}
+                        onChange={(e) => setR3Case1(Math.min(30, Math.max(0, Number(e.target.value) || 0)))}
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-200 bg-white font-mono text-xs"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex justify-between font-bold text-slate-800 mb-1">
+                        <span>Case 2 — Data Cleaning &amp; Submission Analysis</span>
+                        <span className="font-mono text-emerald-800">{r3Case2} / 30</span>
+                      </div>
+                      <input
+                        type="number"
+                        min={0}
+                        max={30}
+                        step={0.5}
+                        value={r3Case2}
+                        onChange={(e) => setR3Case2(Math.min(30, Math.max(0, Number(e.target.value) || 0)))}
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-200 bg-white font-mono text-xs"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex justify-between font-bold text-slate-800 mb-1">
+                        <span>Case 3 — Event Intelligence &amp; Team Ranking</span>
+                        <span className="font-mono text-emerald-800">{r3Case3} / 40</span>
+                      </div>
+                      <input
+                        type="number"
+                        min={0}
+                        max={40}
+                        step={0.5}
+                        value={r3Case3}
+                        onChange={(e) => setR3Case3(Math.min(40, Math.max(0, Number(e.target.value) || 0)))}
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-200 bg-white font-mono text-xs"
+                      />
+                    </div>
+
+                    <div className="pt-2 border-t border-emerald-200/70 flex items-center justify-between font-black text-emerald-950 text-sm">
+                      <span>TOTAL ROUND 3 SCORE:</span>
+                      <span className="font-mono text-base">
+                        {Math.min(100, Math.round((Number(r3Case1) + Number(r3Case2) + Number(r3Case3)) * 100) / 100)} / 100
+                      </span>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-slate-800 mb-1">Evaluator Feedback</label>
+                    <textarea
+                      rows={3}
+                      value={r3Feedback}
+                      onChange={(e) => setR3Feedback(e.target.value)}
+                      placeholder="Optional evaluation notes for this team..."
+                      className="w-full p-2.5 border border-slate-200 rounded-xl text-xs focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+
+                  {r3Detail.evaluatorName && (
+                    <div className="text-[11px] text-slate-500">
+                      Last evaluated by <strong>{r3Detail.evaluatorName}</strong>
+                      {r3Detail.evaluatedAt ? ` on ${new Date(r3Detail.evaluatedAt).toLocaleString()}` : ''}
+                    </div>
+                  )}
+
+                  <div className="pt-2 flex items-center justify-end gap-2 border-t border-slate-100">
+                    <button
+                      type="button"
+                      onClick={() => handleSaveR3Grade(false)}
+                      disabled={r3Saving}
+                      className="px-3.5 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold text-xs cursor-pointer disabled:opacity-50"
+                    >
+                      Save Draft
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSaveR3Grade(true)}
+                      disabled={r3Saving}
+                      className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs cursor-pointer disabled:opacity-50"
+                    >
+                      {r3Saving ? 'Saving...' : 'Finalize Evaluation'}
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
