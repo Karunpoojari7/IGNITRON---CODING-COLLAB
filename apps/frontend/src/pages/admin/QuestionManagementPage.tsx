@@ -255,7 +255,7 @@ export const QuestionManagementPage: React.FC = () => {
             }`}
           >
             <Clock className="w-4 h-4 text-emerald-600" />
-            <span>Round 3: Final Coding (100 Marks: 30 + 30 + 40)</span>
+            <span>Round 3: Final Coding (100 Marks: 20 + 25 + 55)</span>
           </button>
         </div>
 
@@ -306,7 +306,7 @@ export const QuestionManagementPage: React.FC = () => {
             <div className="flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-emerald-700 shrink-0" />
               <span>
-                <strong>Round 3 Tournament Rubric:</strong> Case 1: Participant Performance Analysis (30 pts) + Case 2: Data Cleaning and Submission Analysis (30 pts) + Case 3: Event Intelligence and Team Ranking (40 pts) = <strong>100 Total Marks</strong>.
+                <strong>Round 3 Tournament Rubric:</strong> Case 1: Participant Performance Analysis (20 pts) + Case 2: Data Cleaning and Submission Analysis (25 pts) + Case 3: Event Intelligence and Team Ranking (55 pts) = <strong>100 Total Marks</strong>.
               </span>
             </div>
             <span className="font-mono font-bold text-emerald-800 bg-white px-2 py-0.5 rounded-md border border-emerald-200 shrink-0 self-start sm:self-auto">
@@ -406,12 +406,12 @@ export const QuestionManagementPage: React.FC = () => {
 
                         {q.caseNumber && (
                           <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold uppercase bg-blue-100 text-blue-800 border border-blue-200">
-                            Case {q.caseNumber}{activeRound === 3 ? ` (Max ${q.caseNumber === 3 ? 40 : 30} pts)` : ''}
+                            Case {q.caseNumber}{activeRound === 3 ? ` (Max ${q.caseNumber === 1 ? 20 : q.caseNumber === 2 ? 25 : 55} pts)` : ''}
                           </span>
                         )}
                         <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-slate-100 text-slate-700">
                           {activeRound === 3 && q.caseNumber
-                            ? `${q.orderNumber >= 5 ? 20 : 15} pts in Case ${q.caseNumber}`
+                            ? `${q.marks} pts in Case ${q.caseNumber}`
                             : `${q.marks} Marks`}
                         </span>
                         {activeRound === 3 && (

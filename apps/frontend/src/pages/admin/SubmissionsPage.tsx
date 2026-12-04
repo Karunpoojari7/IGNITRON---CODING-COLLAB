@@ -60,7 +60,7 @@ export const SubmissionsPage: React.FC = () => {
   const [mcqReviewData, setMcqReviewData] = useState<any>(null);
   const [mcqLoading, setMcqLoading] = useState<boolean>(false);
 
-  // Round 3 Team-Level Table & Evaluation Modal state (30 + 30 + 40 = 100)
+  // Round 3 Team-Level Table & Evaluation Modal state (20 + 25 + 55 = 100)
   const [r3Teams, setR3Teams] = useState<Round3TeamSummaryDto[]>([]);
   const [r3ModalOpen, setR3ModalOpen] = useState<boolean>(false);
   const [r3Detail, setR3Detail] = useState<Round3TeamDetailDto | null>(null);
@@ -121,9 +121,9 @@ export const SubmissionsPage: React.FC = () => {
     setR3Saving(true);
     try {
       const res = await questionAndArenaService.gradeRound3Team(r3Detail.teamId, {
-        case1Score: Math.min(30, Math.max(0, Number(r3Case1) || 0)),
-        case2Score: Math.min(30, Math.max(0, Number(r3Case2) || 0)),
-        case3Score: Math.min(40, Math.max(0, Number(r3Case3) || 0)),
+        case1Score: Math.min(20, Math.max(0, Number(r3Case1) || 0)),
+        case2Score: Math.min(25, Math.max(0, Number(r3Case2) || 0)),
+        case3Score: Math.min(55, Math.max(0, Number(r3Case3) || 0)),
         feedback: r3Feedback.trim() || undefined,
         finalize,
       });
@@ -458,18 +458,18 @@ export const SubmissionsPage: React.FC = () => {
               <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
                 <div className="px-4 py-2.5 bg-emerald-50/70 border-b border-emerald-200/70 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-950">
                   <span>
-                    <strong>Round 3 Team-Level Evaluation:</strong> Case 1 (30) + Case 2 (30) + Case 3 (40) = <strong>100 Marks</strong> ({filteredR3.length} teams)
+                    <strong>Round 3 Team-Level Evaluation:</strong> Case 1 (20) + Case 2 (25) + Case 3 (55) = <strong>100 Marks</strong> ({filteredR3.length} teams)
                   </span>
-                  <span className="font-mono text-[11px] text-emerald-800">Rubric: 30-30-40</span>
+                  <span className="font-mono text-[11px] text-emerald-800">Rubric: 20-25-55</span>
                 </div>
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
                       <tr className="border-b border-slate-200 bg-slate-50/60 text-slate-600 font-bold">
                         <th className="py-3 px-4">Team</th>
-                        <th className="py-3 px-4">Case 1 / 30</th>
-                        <th className="py-3 px-4">Case 2 / 30</th>
-                        <th className="py-3 px-4">Case 3 / 40</th>
+                        <th className="py-3 px-4">Case 1 / 20</th>
+                        <th className="py-3 px-4">Case 2 / 25</th>
+                        <th className="py-3 px-4">Case 3 / 55</th>
                         <th className="py-3 px-4">Total / 100</th>
                         <th className="py-3 px-4">Status</th>
                         <th className="py-3 px-4 text-right">Actions</th>
@@ -486,21 +486,21 @@ export const SubmissionsPage: React.FC = () => {
                           </td>
                           <td className="py-3.5 px-4 font-mono">
                             {team.case1Score !== null ? (
-                              <span className="font-bold text-slate-900">{team.case1Score} / 30</span>
+                              <span className="font-bold text-slate-900">{team.case1Score} / {team.case1Max ?? 20}</span>
                             ) : (
                               <span className="text-slate-400">Pending</span>
                             )}
                           </td>
                           <td className="py-3.5 px-4 font-mono">
                             {team.case2Score !== null ? (
-                              <span className="font-bold text-slate-900">{team.case2Score} / 30</span>
+                              <span className="font-bold text-slate-900">{team.case2Score} / {team.case2Max ?? 25}</span>
                             ) : (
                               <span className="text-slate-400">Pending</span>
                             )}
                           </td>
                           <td className="py-3.5 px-4 font-mono">
                             {team.case3Score !== null ? (
-                              <span className="font-bold text-slate-900">{team.case3Score} / 40</span>
+                              <span className="font-bold text-slate-900">{team.case3Score} / {team.case3Max ?? 55}</span>
                             ) : (
                               <span className="text-slate-400">Pending</span>
                             )}
@@ -513,9 +513,14 @@ export const SubmissionsPage: React.FC = () => {
                                 Draft
                               </span>
                             )}
-                            {team.rubricVersion && team.rubricVersion !== '30-30-40' && (
+                            {team.rubricVersion && team.rubricVersion !== '20-25-55' && (
                               <span className="ml-1.5 px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 text-[9px] font-bold uppercase">
                                 {team.rubricVersion}
+                              </span>
+                            )}
+                            {team.needsReview && (
+                              <span className="ml-1.5 px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 text-[9px] font-bold uppercase">
+                                Needs Review
                               </span>
                             )}
                           </td>
@@ -1347,7 +1352,7 @@ export const SubmissionsPage: React.FC = () => {
           </div>
         </div>
       )}
-      {/* ROUND 3 TEAM-LEVEL EVALUATION MODAL (30 + 30 + 40 = 100) */}
+      {/* ROUND 3 TEAM-LEVEL EVALUATION MODAL (20 + 25 + 55 = 100) */}
       {r3ModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
           <div className="bg-white rounded-2xl max-w-6xl w-full border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
@@ -1355,11 +1360,16 @@ export const SubmissionsPage: React.FC = () => {
               <div>
                 <div className="flex items-center gap-2">
                   <span className="px-2.5 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-100 text-emerald-800">
-                    ROUND 3 • 30 + 30 + 40 = 100 MARKS
+                    ROUND 3 • 20 + 25 + 55 = 100 MARKS
                   </span>
                   {r3Detail?.isDraft && (
                     <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800">
                       DRAFT SAVED
+                    </span>
+                  )}
+                  {r3Detail?.needsReview && (
+                    <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800">
+                      NEEDS REVIEW ({r3Detail.rubricVersion})
                     </span>
                   )}
                 </div>
@@ -1475,12 +1485,12 @@ export const SubmissionsPage: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Right Column: Case-Level Grading Form (30 + 30 + 40 = 100) */}
+                {/* Right Column: Case-Level Grading Form (20 + 25 + 55 = 100) */}
                 <div className="lg:col-span-5 p-5 space-y-4 bg-white overflow-y-auto text-xs">
                   <div className="border-b border-slate-100 pb-2">
                     <h3 className="font-bold text-slate-900 text-sm">Round 3 Case-Level Evaluation</h3>
                     <p className="text-[11px] text-slate-500">
-                      Authoritative case maximums: Case 1 (30) + Case 2 (30) + Case 3 (40) = 100 Marks.
+                      Authoritative case maximums: Case 1 (20) + Case 2 (25) + Case 3 (55) = 100 Marks.
                     </p>
                   </div>
 
@@ -1488,15 +1498,15 @@ export const SubmissionsPage: React.FC = () => {
                     <div>
                       <div className="flex justify-between font-bold text-slate-800 mb-1">
                         <span>Case 1 — Participant Performance Analysis</span>
-                        <span className="font-mono text-emerald-800">{r3Case1} / 30</span>
+                        <span className="font-mono text-emerald-800">{r3Case1} / 20</span>
                       </div>
                       <input
                         type="number"
                         min={0}
-                        max={30}
+                        max={20}
                         step={0.5}
                         value={r3Case1}
-                        onChange={(e) => setR3Case1(Math.min(30, Math.max(0, Number(e.target.value) || 0)))}
+                        onChange={(e) => setR3Case1(Math.min(20, Math.max(0, Number(e.target.value) || 0)))}
                         className="w-full px-3 py-1.5 rounded-lg border border-slate-200 bg-white font-mono text-xs"
                       />
                     </div>
@@ -1504,15 +1514,15 @@ export const SubmissionsPage: React.FC = () => {
                     <div>
                       <div className="flex justify-between font-bold text-slate-800 mb-1">
                         <span>Case 2 — Data Cleaning &amp; Submission Analysis</span>
-                        <span className="font-mono text-emerald-800">{r3Case2} / 30</span>
+                        <span className="font-mono text-emerald-800">{r3Case2} / 25</span>
                       </div>
                       <input
                         type="number"
                         min={0}
-                        max={30}
+                        max={25}
                         step={0.5}
                         value={r3Case2}
-                        onChange={(e) => setR3Case2(Math.min(30, Math.max(0, Number(e.target.value) || 0)))}
+                        onChange={(e) => setR3Case2(Math.min(25, Math.max(0, Number(e.target.value) || 0)))}
                         className="w-full px-3 py-1.5 rounded-lg border border-slate-200 bg-white font-mono text-xs"
                       />
                     </div>
@@ -1520,15 +1530,15 @@ export const SubmissionsPage: React.FC = () => {
                     <div>
                       <div className="flex justify-between font-bold text-slate-800 mb-1">
                         <span>Case 3 — Event Intelligence &amp; Team Ranking</span>
-                        <span className="font-mono text-emerald-800">{r3Case3} / 40</span>
+                        <span className="font-mono text-emerald-800">{r3Case3} / 55</span>
                       </div>
                       <input
                         type="number"
                         min={0}
-                        max={40}
+                        max={55}
                         step={0.5}
                         value={r3Case3}
-                        onChange={(e) => setR3Case3(Math.min(40, Math.max(0, Number(e.target.value) || 0)))}
+                        onChange={(e) => setR3Case3(Math.min(55, Math.max(0, Number(e.target.value) || 0)))}
                         className="w-full px-3 py-1.5 rounded-lg border border-slate-200 bg-white font-mono text-xs"
                       />
                     </div>
