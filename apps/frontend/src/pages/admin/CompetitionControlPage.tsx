@@ -281,7 +281,15 @@ export const CompetitionControlPage: React.FC = () => {
     setStatusFilter('ALL');
     setSortBy('RANK');
     try {
-      const teams = await competitionService.getShortlistingTeams(roundNum);
+      const rawTeams = await competitionService.getShortlistingTeams(roundNum);
+      // Defense-in-depth: guarantee one row per unique Team ID
+      const uniqueByTeamId = new Map<string, ShortlistingTeamItem>();
+      for (const team of rawTeams) {
+        if (!uniqueByTeamId.has(team.teamId)) {
+          uniqueByTeamId.set(team.teamId, team);
+        }
+      }
+      const teams = Array.from(uniqueByTeamId.values());
       setCandidateTeams(teams);
       // Pre-select teams that are already marked ELIGIBLE for target round
       const preSelected = new Set(

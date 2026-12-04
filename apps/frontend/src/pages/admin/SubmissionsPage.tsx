@@ -448,7 +448,7 @@ export const SubmissionsPage: React.FC = () => {
                   <FileCheck2 className="w-10 h-10 text-slate-300 mx-auto" />
                   <h3 className="text-sm font-bold text-slate-800">No Round 3 teams found</h3>
                   <p className="text-xs text-slate-500 max-w-sm mx-auto">
-                    Eligible Round 3 teams will appear here once shortlisted, aggregated as one row per team (Case 1 / 30 + Case 2 / 30 + Case 3 / 40 = 100).
+                    Eligible Round 3 teams will appear here once shortlisted, aggregated as one row per team (Case 1 / 20 + Case 2 / 25 + Case 3 / 55 = 100).
                   </p>
                 </div>
               );
