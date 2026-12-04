@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import PDFDocument from 'pdfkit';
 import { PrismaService } from '../database/prisma.service';
+import { computeRound3Summary, ROUND3_QUESTION_MAX_MARKS } from './round3-scoring';
 
 interface ParsedJsonResult<T = any> {
   ok: boolean;
@@ -667,9 +668,18 @@ export class SubmissionPdfService {
       if (!r3Progress && r3ActiveSubs.length === 0) {
         doc.text('No Round 3 progress or submissions recorded for this team.');
       } else {
+        const r3Summary = computeRound3Summary(
+          r3ActiveSubs,
+          r3Progress?.scoreBreakdown as any,
+          r3Progress?.score !== undefined ? Number(r3Progress.score) : null,
+        );
         kvLine('Active Attempt', `Attempt #${r3Progress?.attemptNumber || 1}`);
         kvLine('Round 3 Status', r3Progress?.participationStatus || 'IN_PROGRESS');
-        kvLine('Round 3 Total Score', `${Number(r3Progress?.score ?? 0).toFixed(2)}`);
+        kvLine(
+          'Case Breakdown',
+          `Case 1: ${(r3Summary.case1Score ?? 0).toFixed(2)} / 30.00  |  Case 2: ${(r3Summary.case2Score ?? 0).toFixed(2)} / 30.00  |  Case 3: ${(r3Summary.case3Score ?? 0).toFixed(2)} / 40.00`,
+        );
+        kvLine('Round 3 Total Score', `${r3Summary.totalScore.toFixed(2)} / 100.00`);
         kvLine('Submitted At', fmtDate(r3Progress?.submittedAt));
 
         if (r3ActiveSubs.length === 0) {
@@ -685,12 +695,13 @@ export class SubmissionPdfService {
                 : sub.score !== null && sub.score !== undefined
                 ? 'Automated'
                 : 'Pending';
+              const qMax = (sub.question?.orderNumber && ROUND3_QUESTION_MAX_MARKS[sub.question.orderNumber]) || Number(sub.question?.marks ?? 15);
               return [
                 `Case ${sub.question?.caseNumber ?? '?'} / Q${sub.question?.orderNumber ?? '?'}`,
                 sub.question?.title || 'Round 3 Question',
                 sub.submissionStatus,
                 evalSource,
-                `${Number(sub.score ?? 0).toFixed(2)} / ${Number(sub.question?.marks ?? 1).toFixed(2)}`,
+                `${Number(sub.score ?? 0).toFixed(2)} / ${qMax.toFixed(2)}`,
                 fmtDate(sub.submittedAt),
               ];
             }),
