@@ -2,17 +2,17 @@
  * Authoritative Round 3 Grading Configuration & Single Source of Truth
  *
  * Official Allocation (100 Marks Total):
- * - Case 1 (Participant Performance Analysis): 30 Marks (Q1: 15, Q2: 15)
- * - Case 2 (Data Cleaning and Submission Analysis): 30 Marks (Q3: 15, Q4: 15)
- * - Case 3 (Event Intelligence and Team Ranking): 40 Marks (Q5: 20, Q6: 20)
+ * - Case 1 (Participant Performance Analysis): 20 Marks (Q1: 10, Q2: 10)
+ * - Case 2 (Data Cleaning and Submission Analysis): 25 Marks (Q3: 12, Q4: 13)
+ * - Case 3 (Event Intelligence and Team Ranking): 55 Marks (Q5: 25, Q6: 30)
  */
 
-export const ROUND3_RUBRIC_VERSION = '30-30-40' as const;
+export const ROUND3_RUBRIC_VERSION = '20-25-55' as const;
 
 export const ROUND3_CASE_MAX_MARKS: Record<1 | 2 | 3, number> = {
-  1: 30,
-  2: 30,
-  3: 40,
+  1: 20,
+  2: 25,
+  3: 55,
 };
 
 export const ROUND3_CASE_TITLES: Record<1 | 2 | 3, string> = {
@@ -22,12 +22,12 @@ export const ROUND3_CASE_TITLES: Record<1 | 2 | 3, string> = {
 };
 
 export const ROUND3_QUESTION_MAX_MARKS: Record<number, number> = {
-  1: 15,
-  2: 15,
-  3: 15,
-  4: 15,
-  5: 20,
-  6: 20,
+  1: 10,
+  2: 10,
+  3: 12,
+  4: 13,
+  5: 25,
+  6: 30,
 };
 
 export const ROUND3_QUESTION_CASE_MAP: Record<number, 1 | 2 | 3> = {
@@ -59,6 +59,7 @@ export interface Round3SubmissionLike {
 
 export interface Round3AuthoritativeSummary {
   rubricVersion: string;
+  needsReview: boolean;
   case1Score: number | null;
   case2Score: number | null;
   case3Score: number | null;
@@ -69,9 +70,9 @@ export interface Round3AuthoritativeSummary {
 }
 
 /**
- * Single source of truth for computing a team's Round 3 score.
- * Never double-counts question scores and case-level admin scores,
- * and never fabricates marks for missing questions.
+ * Single source of truth for computing a team's Round 3 score under the official 20-25-55 rubric.
+ * Preserves historical 20-25-55 evaluations as authoritative, flags interim 30-30-40 or legacy-6
+ * records for manual review without rescaling, and never double-counts question marks.
  */
 export function computeRound3Summary(
   activeSubmissions: Round3SubmissionLike[],
@@ -104,76 +105,94 @@ export function computeRound3Summary(
     autoCaseTotals[caseNum] = clampScore(autoCaseTotals[caseNum] + clampedQ, ROUND3_CASE_MAX_MARKS[caseNum]);
   }
 
-  const isNewRubric = breakdown.rubricVersion === ROUND3_RUBRIC_VERSION;
-
-  // Preserve historical records evaluated under legacy 20+25+55 or legacy 6-mark rubrics without rescaling
-  if (!isNewRubric) {
-    const isLegacy202555 = Boolean(
-      breakdown.rubricVersion === 'legacy-20-25-55' ||
-      breakdown.case1Criteria ||
-      breakdown.case2Criteria ||
-      breakdown.case3Criteria ||
-      breakdown.codeQualityCriteria ||
-      breakdown.caseScores,
-    );
-    if (isLegacy202555) {
-      const c1 = breakdown.case1Score !== undefined ? Number(breakdown.case1Score) : null;
-      const c2 = breakdown.case2Score !== undefined ? Number(breakdown.case2Score) : null;
-      const c3 = breakdown.case3Score !== undefined ? Number(breakdown.case3Score) : null;
-      const officialTotal = persistedOfficialScore !== null && persistedOfficialScore !== undefined
-        ? Number(persistedOfficialScore)
-        : Number(breakdown.totalScore ?? ((c1 ?? 0) + (c2 ?? 0) + (c3 ?? 0)));
-      return {
-        rubricVersion: 'legacy-20-25-55',
-        case1Score: c1,
-        case2Score: c2,
-        case3Score: c3,
-        totalScore: officialTotal,
-        maxScore: 100,
-        isDraft: false,
-        questionScores: breakdown.questionScores || questionScores,
-      };
-    }
-
-    const qValues = Object.values(breakdown.questionScores || {}).map((v) => Number(v));
-    const isLegacy6 = Boolean(
-      breakdown.rubricVersion === 'legacy-6' ||
-      (qValues.length > 0 && qValues.every((v) => v <= 1) && Number(breakdown.totalScore ?? 0) <= 6 && validSubs.every((s) => Number(s.score ?? 0) <= 1)),
-    );
-    if (isLegacy6) {
-      const c1 = breakdown.case1Score !== undefined ? Number(breakdown.case1Score) : null;
-      const c2 = breakdown.case2Score !== undefined ? Number(breakdown.case2Score) : null;
-      const c3 = breakdown.case3Score !== undefined ? Number(breakdown.case3Score) : null;
-      const officialTotal = persistedOfficialScore !== null && persistedOfficialScore !== undefined
-        ? Number(persistedOfficialScore)
-        : Number(breakdown.totalScore ?? ((c1 ?? 0) + (c2 ?? 0) + (c3 ?? 0)));
-      return {
-        rubricVersion: 'legacy-6',
-        case1Score: c1,
-        case2Score: c2,
-        case3Score: c3,
-        totalScore: officialTotal,
-        maxScore: 100,
-        isDraft: false,
-        questionScores: breakdown.questionScores || questionScores,
-      };
-    }
+  // Flag interim 30-30-40 evaluations for manual admin review without rescaling
+  if (breakdown.rubricVersion === '30-30-40' || breakdown.rubricVersion === 'interim-30-30-40') {
+    const c1 = breakdown.case1Score !== undefined ? Number(breakdown.case1Score) : null;
+    const c2 = breakdown.case2Score !== undefined ? Number(breakdown.case2Score) : null;
+    const c3 = breakdown.case3Score !== undefined ? Number(breakdown.case3Score) : null;
+    const officialTotal = persistedOfficialScore !== null && persistedOfficialScore !== undefined
+      ? Number(persistedOfficialScore)
+      : Number(breakdown.totalScore ?? ((c1 ?? 0) + (c2 ?? 0) + (c3 ?? 0)));
+    return {
+      rubricVersion: 'interim-30-30-40',
+      needsReview: true,
+      case1Score: c1,
+      case2Score: c2,
+      case3Score: c3,
+      totalScore: officialTotal,
+      maxScore: 100,
+      isDraft: Boolean(breakdown.isDraft),
+      questionScores: breakdown.questionScores || questionScores,
+    };
   }
 
+  // Preserve valid historical 20-25-55 evaluations (created before rubricVersion field existed)
+  const isHistorical202555 = Boolean(
+    breakdown.rubricVersion !== ROUND3_RUBRIC_VERSION &&
+    (breakdown.case1Criteria || breakdown.case2Criteria || breakdown.case3Criteria || breakdown.codeQualityCriteria || breakdown.caseScores),
+  );
+  if (isHistorical202555) {
+    const c1 = breakdown.case1Score !== undefined ? Number(breakdown.case1Score) : null;
+    const c2 = breakdown.case2Score !== undefined ? Number(breakdown.case2Score) : null;
+    const c3 = breakdown.case3Score !== undefined ? Number(breakdown.case3Score) : null;
+    const officialTotal = persistedOfficialScore !== null && persistedOfficialScore !== undefined
+      ? Number(persistedOfficialScore)
+      : Number(breakdown.totalScore ?? ((c1 ?? 0) + (c2 ?? 0) + (c3 ?? 0)));
+    return {
+      rubricVersion: ROUND3_RUBRIC_VERSION,
+      needsReview: false,
+      case1Score: c1,
+      case2Score: c2,
+      case3Score: c3,
+      totalScore: officialTotal,
+      maxScore: 100,
+      isDraft: false,
+      questionScores: breakdown.questionScores || questionScores,
+    };
+  }
+
+  // Preserve legacy 6-mark automated records for admin review without rescaling
+  const qValues = Object.values(breakdown.questionScores || {}).map((v) => Number(v));
+  const isLegacy6 = Boolean(
+    breakdown.rubricVersion === 'legacy-6' ||
+    (breakdown.rubricVersion !== ROUND3_RUBRIC_VERSION &&
+      qValues.length > 0 &&
+      qValues.every((v) => v <= 1) &&
+      Number(breakdown.totalScore ?? 0) <= 6 &&
+      validSubs.every((s) => Number(s.score ?? 0) <= 1)),
+  );
+  if (isLegacy6) {
+    const c1 = breakdown.case1Score !== undefined ? Number(breakdown.case1Score) : null;
+    const c2 = breakdown.case2Score !== undefined ? Number(breakdown.case2Score) : null;
+    const c3 = breakdown.case3Score !== undefined ? Number(breakdown.case3Score) : null;
+    const officialTotal = persistedOfficialScore !== null && persistedOfficialScore !== undefined
+      ? Number(persistedOfficialScore)
+      : Number(breakdown.totalScore ?? ((c1 ?? 0) + (c2 ?? 0) + (c3 ?? 0)));
+    return {
+      rubricVersion: 'legacy-6',
+      needsReview: true,
+      case1Score: c1,
+      case2Score: c2,
+      case3Score: c3,
+      totalScore: officialTotal,
+      maxScore: 100,
+      isDraft: false,
+      questionScores: breakdown.questionScores || questionScores,
+    };
+  }
+
+  const isNewRubric = breakdown.rubricVersion === ROUND3_RUBRIC_VERSION;
   const adminCases = isNewRubric && breakdown.adminCaseScores && typeof breakdown.adminCaseScores === 'object'
     ? (breakdown.adminCaseScores as Record<string, number | null | undefined>)
     : null;
   const isDraft = Boolean(isNewRubric && breakdown.isDraft);
 
-  // If finalized under 30-30-40 by admin, admin case scores are authoritative; drafts NEVER alter official scores
+  // If finalized under 20-25-55 by admin, admin case scores are authoritative; drafts NEVER alter official scores
   const useAdminScores = Boolean(adminCases && !isDraft);
 
   const resolveCaseScore = (c: 1 | 2 | 3): number | null => {
     if (useAdminScores && adminCases && adminCases[`case${c}`] !== undefined && adminCases[`case${c}`] !== null) {
       return clampScore(Number(adminCases[`case${c}`]), ROUND3_CASE_MAX_MARKS[c]);
-    }
-    if (isDraft && breakdown[`case${c}Score`] !== undefined && breakdown[`case${c}Score`] !== null && !hasCaseSub[c]) {
-      return null;
     }
     if (hasCaseSub[c]) {
       return clampScore(autoCaseTotals[c], ROUND3_CASE_MAX_MARKS[c]);
@@ -192,6 +211,7 @@ export function computeRound3Summary(
 
   return {
     rubricVersion: ROUND3_RUBRIC_VERSION,
+    needsReview: false,
     case1Score,
     case2Score,
     case3Score,
