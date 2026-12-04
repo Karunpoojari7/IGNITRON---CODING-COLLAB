@@ -13,6 +13,7 @@ export class HealthService {
   ) {}
 
   getHealth(): HealthResponse {
+    const rawCommit = (process.env.RENDER_GIT_COMMIT || process.env.GIT_COMMIT || '').trim();
     return {
       status: 'ok',
       application: APPLICATION_METADATA.name,
@@ -20,6 +21,8 @@ export class HealthService {
       timestamp: new Date().toISOString(),
       uptimeSeconds: Math.floor((Date.now() - this.startupTime) / 1000),
       environment: process.env.NODE_ENV || 'development',
+      version: '2026.12.03-r2-archive',
+      buildCommit: rawCommit ? rawCommit.slice(0, 12) : 'local',
     };
   }
 

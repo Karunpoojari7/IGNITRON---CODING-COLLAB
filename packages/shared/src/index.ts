@@ -56,6 +56,8 @@ export interface HealthResponse {
   timestamp: string;
   uptimeSeconds?: number;
   environment?: string;
+  version?: string;
+  buildCommit?: string;
 }
 
 export interface ReadinessResponse {
@@ -1243,6 +1245,94 @@ export interface GradeSubmissionDto {
   totalScore: number;
   criteriaScores?: Record<string, number>;
   feedback?: string;
+}
+
+export interface Round3TeamSummaryDto {
+  teamId: string;
+  teamName: string;
+  teamCode: string;
+  institution?: string | null;
+  case1Score: number | null;
+  case1Max: 30;
+  case2Score: number | null;
+  case2Max: 30;
+  case3Score: number | null;
+  case3Max: 40;
+  totalScore: number;
+  maxScore: 100;
+  status: 'NOT_SUBMITTED' | 'SUBMITTED' | 'DRAFT' | 'EVALUATED';
+  isDraft: boolean;
+  rubricVersion: string;
+  submittedCount: number;
+  totalQuestions: number;
+  archivedAttemptsCount: number;
+  submittedAt?: string | null;
+  evaluatedAt?: string | null;
+  evaluatorName?: string | null;
+}
+
+export interface Round3TeamQuestionDetailDto {
+  questionId: string;
+  orderNumber: number;
+  caseNumber: 1 | 2 | 3;
+  title: string;
+  maxMarks: number;
+  submissionId?: string | null;
+  sourceCode?: string | null;
+  stdout?: string | null;
+  submissionStatus?: SubmissionStatus | null;
+  score: number | null;
+  testCaseResults?: any;
+  submittedAt?: string | null;
+  evaluatedAt?: string | null;
+}
+
+export interface Round3TeamCaseDetailDto {
+  caseNumber: 1 | 2 | 3;
+  caseTitle: string;
+  maxMarks: 30 | 40;
+  score: number | null;
+  questions: Round3TeamQuestionDetailDto[];
+}
+
+export interface Round3TeamDetailDto {
+  teamId: string;
+  teamName: string;
+  teamCode: string;
+  institution?: string | null;
+  case1Score: number | null;
+  case2Score: number | null;
+  case3Score: number | null;
+  totalScore: number;
+  maxScore: 100;
+  draftCase1Score?: number | null;
+  draftCase2Score?: number | null;
+  draftCase3Score?: number | null;
+  isDraft: boolean;
+  rubricVersion: string;
+  status: 'NOT_SUBMITTED' | 'SUBMITTED' | 'DRAFT' | 'EVALUATED';
+  feedback?: string | null;
+  evaluatorName?: string | null;
+  evaluatedAt?: string | null;
+  submittedAt?: string | null;
+  cases: Round3TeamCaseDetailDto[];
+  archivedAttempts: Array<{
+    attemptNumber: number;
+    submissionId: string;
+    questionTitle: string;
+    caseNumber?: number | null;
+    score?: number | null;
+    submissionStatus: SubmissionStatus;
+    submittedAt: string;
+  }>;
+}
+
+export interface GradeRound3TeamDto {
+  case1Score: number;
+  case2Score: number;
+  case3Score: number;
+  feedback?: string;
+  finalize?: boolean;
 }
 
 // ------------------------------------------------------------------------------
