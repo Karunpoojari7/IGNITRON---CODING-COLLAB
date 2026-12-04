@@ -203,7 +203,7 @@ export class EventAnalyticsService implements OnModuleInit {
         // Non-destructive, idempotent sync: only align caseNumber/isActive and legacy <=1 default marks;
         // never overwrite admin-customized descriptions, test cases, options, or rubric metadata.
         const currentMarks = Number(existing.marks ?? 0);
-        const needsMarksUpgrade = currentMarks <= 1 && qConfig.marks > 1;
+        const needsMarksUpgrade = currentMarks !== qConfig.marks;
         if (needsMarksUpgrade || existing.caseNumber !== qConfig.caseNumber || !existing.isActive) {
           await this.prisma.question.update({
             where: { id: existing.id },

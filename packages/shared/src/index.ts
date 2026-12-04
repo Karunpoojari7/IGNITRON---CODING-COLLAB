@@ -1253,16 +1253,17 @@ export interface Round3TeamSummaryDto {
   teamCode: string;
   institution?: string | null;
   case1Score: number | null;
-  case1Max: 30;
+  case1Max: 20;
   case2Score: number | null;
-  case2Max: 30;
+  case2Max: 25;
   case3Score: number | null;
-  case3Max: 40;
+  case3Max: 55;
   totalScore: number;
   maxScore: 100;
   status: 'NOT_SUBMITTED' | 'SUBMITTED' | 'DRAFT' | 'EVALUATED';
   isDraft: boolean;
   rubricVersion: string;
+  needsReview?: boolean;
   submittedCount: number;
   totalQuestions: number;
   archivedAttemptsCount: number;
@@ -1290,7 +1291,7 @@ export interface Round3TeamQuestionDetailDto {
 export interface Round3TeamCaseDetailDto {
   caseNumber: 1 | 2 | 3;
   caseTitle: string;
-  maxMarks: 30 | 40;
+  maxMarks: 20 | 25 | 55;
   score: number | null;
   questions: Round3TeamQuestionDetailDto[];
 }
@@ -1310,6 +1311,7 @@ export interface Round3TeamDetailDto {
   draftCase3Score?: number | null;
   isDraft: boolean;
   rubricVersion: string;
+  needsReview?: boolean;
   status: 'NOT_SUBMITTED' | 'SUBMITTED' | 'DRAFT' | 'EVALUATED';
   feedback?: string | null;
   evaluatorName?: string | null;
