@@ -1883,17 +1883,31 @@ export class CompetitionService implements OnModuleInit {
         ],
       });
 
-      const entries: LeaderboardEntryDto[] = progressList.map((p, idx) => ({
-        rank: idx + 1,
-        teamId: isAdmin ? p.team.id : undefined,
-        teamCode: p.team.teamCode,
-        teamName: p.team.teamName,
-        institution: p.team.institution,
-        score: Number(p.score),
-        roundScores: {
-          [round.roundNumber]: Number(p.score),
-        },
-      }));
+      const entries: LeaderboardEntryDto[] = progressList.map((p, idx) => {
+        let sc = Number(p.score) || 0;
+        if (round.roundNumber === 3) {
+          const bd = p.scoreBreakdown as Record<string, any> | null;
+          if (bd?.rubricVersion === '30-30-40' && bd.adminCaseScores && !bd.isDraft) {
+            const c1 = Math.min(30, Math.max(0, Number(bd.adminCaseScores.case1 ?? 0)));
+            const c2 = Math.min(30, Math.max(0, Number(bd.adminCaseScores.case2 ?? 0)));
+            const c3 = Math.min(40, Math.max(0, Number(bd.adminCaseScores.case3 ?? 0)));
+            sc = Math.min(100, Math.round((c1 + c2 + c3) * 100) / 100);
+          } else {
+            sc = Math.min(100, Math.max(0, sc));
+          }
+        }
+        return {
+          rank: idx + 1,
+          teamId: isAdmin ? p.team.id : undefined,
+          teamCode: p.team.teamCode,
+          teamName: p.team.teamName,
+          institution: p.team.institution,
+          score: sc,
+          roundScores: {
+            [round.roundNumber]: sc,
+          },
+        };
+      });
 
       return {
         roundNumber,
@@ -1936,7 +1950,18 @@ export class CompetitionService implements OnModuleInit {
       for (const p of team.roundProgress) {
         // Non-admin only gets scores from published rounds
         if (isAdmin || p.round.isLeaderboardPublished) {
-          const sc = Number(p.score) || 0;
+          let sc = Number(p.score) || 0;
+          if (p.round.roundNumber === 3) {
+            const bd = p.scoreBreakdown as Record<string, any> | null;
+            if (bd?.rubricVersion === '30-30-40' && bd.adminCaseScores && !bd.isDraft) {
+              const c1 = Math.min(30, Math.max(0, Number(bd.adminCaseScores.case1 ?? 0)));
+              const c2 = Math.min(30, Math.max(0, Number(bd.adminCaseScores.case2 ?? 0)));
+              const c3 = Math.min(40, Math.max(0, Number(bd.adminCaseScores.case3 ?? 0)));
+              sc = Math.min(100, Math.round((c1 + c2 + c3) * 100) / 100);
+            } else {
+              sc = Math.min(100, Math.max(0, sc));
+            }
+          }
           totalScore += sc;
           roundScores[p.round.roundNumber] = sc;
         }
