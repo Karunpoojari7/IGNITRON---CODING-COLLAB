@@ -29,6 +29,11 @@ import {
   Round3QuestionConfig,
   ROUND3_CODE_QUALITY_RUBRIC,
 } from './data/round3-questions.config';
+import {
+  ROUND3_RUBRIC_VERSION,
+  ROUND3_CASE_MAX_MARKS,
+  clampScore,
+} from './round3-scoring';
 
 function resolveDatasetDir(): string {
   const candidates = [
@@ -195,10 +200,20 @@ export class EventAnalyticsService implements OnModuleInit {
       };
 
       if (existing) {
-        await this.prisma.question.update({
-          where: { id: existing.id },
-          data: questionData,
-        });
+        // Non-destructive, idempotent sync: only align caseNumber/isActive and legacy <=1 default marks;
+        // never overwrite admin-customized descriptions, test cases, options, or rubric metadata.
+        const currentMarks = Number(existing.marks ?? 0);
+        const needsMarksUpgrade = currentMarks <= 1 && qConfig.marks > 1;
+        if (needsMarksUpgrade || existing.caseNumber !== qConfig.caseNumber || !existing.isActive) {
+          await this.prisma.question.update({
+            where: { id: existing.id },
+            data: {
+              caseNumber: qConfig.caseNumber,
+              isActive: true,
+              ...(needsMarksUpgrade ? { marks: qConfig.marks } : {}),
+            },
+          });
+        }
       } else {
         await this.prisma.question.create({
           data: {
@@ -571,27 +586,27 @@ export class EventAnalyticsService implements OnModuleInit {
       };
     });
 
-    // Group into 3 cases (2 marks each = 6 marks total)
+    // Group into 3 cases (Case 1: 30, Case 2: 30, Case 3: 40 = 100 marks total)
     const cases = [
       {
         caseNumber: 1 as const,
         caseTitle: 'Case 01 – Data Fundamentals',
         caseDescription: 'Trace Python snippets to calculate P101\'s total score and identify the highest-scoring participant.',
-        totalMarks: 2,
+        totalMarks: ROUND3_CASE_MAX_MARKS[1],
         questions: questionDtos.filter((q) => q.caseNumber === 1),
       },
       {
         caseNumber: 2 as const,
         caseTitle: 'Case 02 – Data Integrity',
         caseDescription: 'Trace Python snippets to count accepted submissions and detect duplicate submission IDs.',
-        totalMarks: 2,
+        totalMarks: ROUND3_CASE_MAX_MARKS[2],
         questions: questionDtos.filter((q) => q.caseNumber === 2),
       },
       {
         caseNumber: 3 as const,
         caseTitle: 'Case 03 – Analytical Intelligence',
         caseDescription: 'Trace Python snippets to find the highest-ranked team and apply multi-key team ranking.',
-        totalMarks: 2,
+        totalMarks: ROUND3_CASE_MAX_MARKS[3],
         questions: questionDtos.filter((q) => q.caseNumber === 3),
       },
     ];
@@ -1046,13 +1061,12 @@ export class EventAnalyticsService implements OnModuleInit {
       [`q${question.orderNumber}`]: awardedScore,
     };
 
-    // Aggregate Case scores
-    const case1Score = (questionScores['q1'] || 0) + (questionScores['q2'] || 0);
-    const case2Score = (questionScores['q3'] || 0) + (questionScores['q4'] || 0);
-    const case3Score = (questionScores['q5'] || 0) + (questionScores['q6'] || 0);
-    const codeQualityScore = Number(currentBreakdown.codeQuality || 0);
+    // Aggregate Case scores (Case 1: 30, Case 2: 30, Case 3: 40 = 100)
+    const case1Score = clampScore((questionScores['q1'] || 0) + (questionScores['q2'] || 0), ROUND3_CASE_MAX_MARKS[1]);
+    const case2Score = clampScore((questionScores['q3'] || 0) + (questionScores['q4'] || 0), ROUND3_CASE_MAX_MARKS[2]);
+    const case3Score = clampScore((questionScores['q5'] || 0) + (questionScores['q6'] || 0), ROUND3_CASE_MAX_MARKS[3]);
 
-    const totalRoundScore = Math.min(6, Math.max(0, case1Score + case2Score + case3Score));
+    const totalRoundScore = clampScore(case1Score + case2Score + case3Score, 100);
 
     await this.prisma.teamRoundProgress.update({
       where: { id: progress.id },
@@ -1061,11 +1075,11 @@ export class EventAnalyticsService implements OnModuleInit {
         evaluatedAt: now,
         scoreBreakdown: {
           ...currentBreakdown,
+          rubricVersion: ROUND3_RUBRIC_VERSION,
           questionScores,
           case1Score,
           case2Score,
           case3Score,
-          codeQuality: codeQualityScore,
           totalScore: totalRoundScore,
         },
       },
@@ -1252,11 +1266,10 @@ export class EventAnalyticsService implements OnModuleInit {
       submittedQuestionIds.push(q.id);
     }
 
-    const case1Score = (questionScores['q1'] || 0) + (questionScores['q2'] || 0);
-    const case2Score = (questionScores['q3'] || 0) + (questionScores['q4'] || 0);
-    const case3Score = (questionScores['q5'] || 0) + (questionScores['q6'] || 0);
-    const codeQualityScore = Number(currentBreakdown.codeQuality || 0);
-    const totalRoundScore = Math.min(6, Math.max(0, case1Score + case2Score + case3Score));
+    const case1Score = clampScore((questionScores['q1'] || 0) + (questionScores['q2'] || 0), ROUND3_CASE_MAX_MARKS[1]);
+    const case2Score = clampScore((questionScores['q3'] || 0) + (questionScores['q4'] || 0), ROUND3_CASE_MAX_MARKS[2]);
+    const case3Score = clampScore((questionScores['q5'] || 0) + (questionScores['q6'] || 0), ROUND3_CASE_MAX_MARKS[3]);
+    const totalRoundScore = clampScore(case1Score + case2Score + case3Score, 100);
 
     await this.prisma.teamRoundProgress.update({
       where: { id: progress.id },
@@ -1265,11 +1278,11 @@ export class EventAnalyticsService implements OnModuleInit {
         evaluatedAt: now,
         scoreBreakdown: {
           ...currentBreakdown,
+          rubricVersion: ROUND3_RUBRIC_VERSION,
           questionScores,
           case1Score,
           case2Score,
           case3Score,
-          codeQuality: codeQualityScore,
           totalScore: totalRoundScore,
         },
       },
@@ -1328,7 +1341,7 @@ export class EventAnalyticsService implements OnModuleInit {
         actorType: 'TEAM',
         actorId: teamUser.id,
         action: 'FINALIZE_ROUND3',
-        description: `Team "${teamUser.teamName}" officially finalized Round 3 Python Code Tracing Challenge. Total Score: ${progress.score}/6.`,
+        description: `Team "${teamUser.teamName}" officially finalized Round 3 Python Code Tracing Challenge. Total Score: ${progress.score}/100.`,
         metadata: {
           teamId: teamUser.id,
           totalScore: progress.score,
